@@ -651,8 +651,8 @@ function renderAlertRulesTable() {
   tbody.querySelectorAll("[data-rule-delete]").forEach(button => button.addEventListener("click", () => {
     if (confirm("Delete this alert rule?")) {
       const rule = alertRules.find(item => item.id === Number(button.dataset.ruleDelete));
-      if (rule) recordAudit("DELETE_ALERT_RULE", rule.name, "Alert rule deleted", "warning");
       alertRules = alertRules.filter(item => item.id !== Number(button.dataset.ruleDelete));
+      if (rule) recordAudit("DELETE_ALERT_RULE", rule.name, "Alert rule deleted", "warning");
       renderAlertRulesTable();
       toast("Alert rule deleted");
     }
