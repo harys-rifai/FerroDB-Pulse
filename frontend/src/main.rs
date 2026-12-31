@@ -156,6 +156,123 @@ async fn delete_request(path: &str, token: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct TopoNodeData {
+    id: String,
+    label: String,
+    node_type: String,
+    engine: String,
+    pos_x: f64,
+    pos_y: f64,
+    health_status: String,
+    open_issues_cnt: i64,
+    throughput: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct TopoEdgeData {
+    id: String,
+    source_node_id: String,
+    target_node_id: String,
+    status: String,
+    latency_ms: f64,
+    rps_or_tps: f64,
+    pulse_enabled: bool,
+}
+
+fn edge_path(edge: &TopoEdgeData, nodes: &[TopoNodeData]) -> String {
+    let source = nodes.iter().find(|n| n.id == edge.source_node_id);
+    let target = nodes.iter().find(|n| n.id == edge.target_node_id);
+    let (Some(source), Some(target)) = (source, target) else {
+        return String::new();
+    };
+    let sx = source.pos_x + 184.0;
+    let sy = source.pos_y + 43.0;
+    let tx = target.pos_x;
+    let ty = target.pos_y + 43.0;
+    let bend = 55.0f64.max((tx - sx) * 0.48);
+    format!("M {sx} {sy} C {} {} {} {} {} {}", sx + bend, sy, tx - bend, ty, tx, ty)
+}
+
+#[component]
+fn TopoEdge(edge: TopoEdgeData, nodes: Vec<TopoNodeData>) -> Element {
+    let path = edge_path(&edge, &nodes);
+    let sx = nodes.iter().find(|n| n.id == edge.source_node_id).map(|n| n.pos_x + 184.0).unwrap_or(0.0);
+    let tx = nodes.iter().find(|n| n.id == edge.target_node_id).map(|n| n.pos_x).unwrap_or(0.0);
+    let sy = nodes.iter().find(|n| n.id == edge.source_node_id).map(|n| n.pos_y + 43.0).unwrap_or(0.0);
+    let ty = nodes.iter().find(|n| n.id == edge.target_node_id).map(|n| n.pos_y + 43.0).unwrap_or(0.0);
+    let label_x = (sx + tx) / 2.0;
+    let label_y = (sy + ty) / 2.0 - 9.0;
+    let dur = if edge.status == "degraded" { "3.2s" } else { "2.2s" };
+    rsx! {
+        g { class: "topology-edge-group",
+            path { id: format!("path-{}", edge.id), class: format!("topology-edge {}", edge.status), d: "{path}" }
+            path { class: format!("topology-edge-flow {}", edge.status), d: "{path}" }
+            if edge.status != "offline" && edge.pulse_enabled {
+                circle { class: "topology-particle", r: "3",
+                    animateMotion { dur: "{dur}",
+                        mpath { href: format!("#path-{}", edge.id) }
+                    }
+                }            }
+            text { class: "topology-edge-label", x: "{label_x}", y: "{label_y}",
+                "{edge.latency_ms:.0} ms · {edge.rps_or_tps:.0}" }
+        }
+    }
+}
+
+#[component]
+fn TopoNode(node: TopoNodeData, nodes: Signal<Vec<TopoNodeData>>, dragging: Signal<Option<String>>, drag_start_screen: Signal<(f64, f64)>, hover: Signal<Option<String>>, selected: Signal<Option<String>>) -> Element {
+    let id = node.id.clone();
+    let down_id = id.clone();
+    let hover_id = id.clone();
+    let click_id = id.clone();
+    let label = node.label.clone();
+    let node_type = node.node_type.clone();
+    let health_status = node.health_status.clone();
+    let icon = match node_type.as_str() {
+        "client" => "CL",
+        "gateway" => "GW",
+        "proxy" => "LB",
+        "app" => "APP",
+        "api" => "API",
+        "db" => {
+            let e = node.engine.as_str();
+            if e.len() >= 2 { &e[..2] } else { "DB" }
+        }
+        _ => "•",
+    };
+    let rate_unit = if node_type == "db" { "ops/s" } else { "throughput" };
+    rsx! {
+        g { class: format!("topology-node {}", health_status), transform: format!("translate({} {})", node.pos_x, node.pos_y),
+            onpointerdown: move |event: Event<PointerData>| {
+                dragging.set(Some(down_id.clone()));
+                drag_start_screen.set((event.data().client_coordinates().x, event.data().client_coordinates().y));
+            },
+            onmouseenter: move |_| {
+                hover.set(Some(hover_id.clone()));
+            },
+            onmouseleave: move |_| {
+                hover.set(None);
+            },
+            onclick: move |_| {
+                selected.set(Some(click_id.clone()));
+            },
+            rect { class: "topology-node-card", width: "184", height: "86", rx: "11" }
+            circle { class: "topology-node-icon", cx: "25", cy: "25", r: "15" }
+            text { class: "topology-node-icon-text", x: "25", y: "29", "{icon}" }
+            text { class: "topology-node-label", x: "48", y: "23", "{label}" }
+            text { class: "topology-node-type", x: "48", y: "41", "{node_type.to_uppercase()}" }
+            circle { class: "topology-health-dot", cx: "15", cy: "68", r: "4" }
+            text { class: "topology-node-status", x: "25", y: "72", "{health_status.to_uppercase()}" }
+            text { class: "topology-node-rate", x: "176", y: "72", text_anchor: "end", "{node.throughput} {rate_unit}" }
+            if node.open_issues_cnt > 0 {
+                circle { class: "topology-issue-badge", cx: "168", cy: "17", r: "10" }
+                text { class: "topology-issue-count", x: "168", y: "21", text_anchor: "middle", "{node.open_issues_cnt}" }
+            }
+        }
+    }
+}
+
 #[component]
 fn App() -> Element {
     let mut token = use_signal(stored_token);
@@ -191,14 +308,17 @@ fn App() -> Element {
     let mut user_role_input = use_signal(|| "VIEWER".to_string());
     let mut user_status_input = use_signal(|| "Active".to_string());
     let mut user_password_input = use_signal(String::new);
-    let mut topology_nodes = use_signal(Vec::<TopologyNode>::new);
-    let mut topology_edges = use_signal(Vec::<TopologyEdge>::new);
+    let mut topology_nodes = use_signal(Vec::<TopoNodeData>::new);
+    let mut topology_edges = use_signal(Vec::<TopoEdgeData>::new);
     let mut topology_name = use_signal(String::new);
     let mut topology_env = use_signal(String::new);
     let mut topology_zoom = use_signal(|| 1.0f64);
-    let mut topology_view = use_signal(|| None::<serde_json::Value>);
-    let mut topology_views = use_signal(Vec::<serde_json::Value>::new);
     let mut topology_save_status = use_signal(|| "saved".to_string());
+    let mut topology_views = use_signal(Vec::<serde_json::Value>::new);
+    let mut dragging_id = use_signal(|| Option::<String>::None);
+    let mut drag_start_screen = use_signal(|| (0.0f64, 0.0f64));
+    let hover_node = use_signal(|| None::<String>);
+    let mut selected_node = use_signal(|| None::<String>);
 
     use_effect(move || {
         let Some(access_token) = token() else {
@@ -259,6 +379,11 @@ fn App() -> Element {
             let Some(access_token) = access_token else {
                 return;
             };
+            if let Ok(response) = get_json::<serde_json::Value>("/api/v1/topology/views", &access_token).await {
+                if let Some(items) = response.get("views").and_then(|v| v.as_array()) {
+                    topology_views.set(items.to_vec());
+                }
+            }
             if let Ok(response) = get_json::<serde_json::Value>("/api/v1/topology/views/prod-core", &access_token).await {
                 let view = response.get("view");
                 if let Some(view) = view {
@@ -271,7 +396,7 @@ fn App() -> Element {
                     if let Some(nodes) = view.get("nodes").and_then(|v| v.as_array()) {
                         let mut out = Vec::new();
                         for n in nodes {
-                            out.push(TopologyNode {
+                            out.push(TopoNodeData {
                                 id: n.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
                                 label: n.get("label").and_then(|v| v.as_str()).unwrap_or("Node").to_string(),
                                 node_type: n.get("node_type").and_then(|v| v.as_str()).unwrap_or("app").to_string(),
@@ -288,8 +413,10 @@ fn App() -> Element {
                     if let Some(edges) = view.get("edges").and_then(|v| v.as_array()) {
                         let mut out = Vec::new();
                         for e in edges {
-                            out.push(TopologyEdge {
+                            out.push(TopoEdgeData {
                                 id: e.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
+                                source_node_id: e.get("source_node_id").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
+                                target_node_id: e.get("target_node_id").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
                                 status: e.get("status").and_then(|v| v.as_str()).unwrap_or("online").to_string(),
                                 latency_ms: e.get("latency_ms").and_then(|v| v.as_f64()).unwrap_or(0.0),
                                 rps_or_tps: e.get("rps_or_tps").and_then(|v| v.as_f64()).unwrap_or(0.0),
@@ -826,94 +953,90 @@ fn App() -> Element {
                             div { class: "page-heading topology-heading",
                                 div { h1 { "Topology" } p { "Production service graph" } }
                                 div { class: "topology-toolbar",
-                                    div { class: "topology-view-picker", span { "View" } select { onchange: move |event| {
-                                        let slug = event.value();
-                                        spawn(async move {
-                                            if let Some(access_token) = token() {
-                                                if let Ok(response) = get_json::<serde_json::Value>(&format!("/api/v1/topology/views/{slug}"), &access_token).await {
-                                                    topology_view.set(response.get("view").cloned());
-                                                }
-                                            }
-                                        });
-                                    },
-                                        for view in topology_views() {
-                                            option { value: "{view.get("slug").and_then(|v| v.as_str()).unwrap_or("")}", "{view.get("name").and_then(|v| v.as_str()).unwrap_or("View")}" }
-                                        }
-                                    }
-                                    button { class: "secondary-button", "−" }
-                                    span { class: "topology-zoom", "100%" }
-                                    button { class: "secondary-button", "+" }
-                                    button { class: "secondary-button", "Fit to screen" }
+                                    span { class: "topology-zoom", "{topology_zoom() * 100.0:.0}%" }
+                                    button { class: "secondary-button", onclick: move |_| { let z = topology_zoom(); topology_zoom.set((z - 0.1).max(0.5)); }, "−" }
+                                    button { class: "secondary-button", onclick: move |_| { let z = topology_zoom(); topology_zoom.set((z + 0.1).min(2.0)); }, "+" }
+                                    button { class: "secondary-button", onclick: move |_| topology_zoom.set(1.0), "Fit to screen" }
                                     button { class: "primary-button management-control", "Auto-layout" }
-                                    span { class: "topology-save-state saved", i {} span { "Saved" } }
+                                    span { class: "topology-save-state",
+                                        { if topology_save_status() == "saving" { "Saving…" } else if topology_save_status() == "unsaved" { "Unsaved" } else { "Saved" } }
+                                        i {}
+                                    }
+                                    { if topology_save_status() == "unsaved" { rsx! {
+                                        button { class: "topology-retry", onclick: move |_| topology_save_status.set("saving".to_string()), "Retry" }
+                                    } } else { rsx! {} } }
                                 }
                             }
                             div { class: "topology-legend",
                                 span { i { class: "online" } "Online" }
                                 span { i { class: "degraded" } "Degraded" }
                                 span { i { class: "offline" } "Offline" }
-                                small { "4 nodes · 3 connections · Scroll to zoom, drag empty space to pan" }
+                                small { "{topology_nodes().len()} nodes · {topology_edges().len()} connections · Scroll to zoom, drag empty space to pan" }
                             }
-                            div { class: "topology-layout",
+                            div { class: if selected_node().is_some() { "topology-layout with-drawer" } else { "topology-layout" },
                                 section { class: "topology-canvas-panel",
                                     div { class: "topology-canvas-wrap",
-                                        svg { class: "topology-canvas", viewBox: "0 0 1380 820",
-                                            defs { pattern { id: "topologyGrid", width: "24", height: "24", patternUnits: "userSpaceOnUse", circle { cx: "1", cy: "1", r: "1", fill: "#dfe8e3" } } }
+                                        svg { class: "topology-canvas", view_box: "0 0 1380 820",
+                                            onpointermove: move |event: Event<PointerData>| {
+                                                let Some(id) = dragging_id() else { return };
+                                                let zoom = topology_zoom();
+                                                let (mx, my) = (event.data().client_coordinates().x, event.data().client_coordinates().y);
+                                                let (sx, sy) = drag_start_screen();
+                                                let dx = (mx - sx) / zoom;
+                                                let dy = (my - sy) / zoom;
+                                                let mut nodes = topology_nodes();
+                                                if let Some(n) = nodes.iter_mut().find(|n| n.id == id) {
+                                                    n.pos_x += dx;
+                                                    n.pos_y += dy;
+                                                }
+                                                drag_start_screen.set((mx, my));
+                                                topology_nodes.set(nodes);
+                                            },
+                                            onpointerup: move |_| { dragging_id.set(None); },
+                                            onpointerleave: move |_| { dragging_id.set(None); },
+                                            defs { pattern { id: "topologyGrid", width: "24", height: "24", pattern_units: "userSpaceOnUse", circle { cx: "1", cy: "1", r: "1", fill: "#dfe8e3" } } }
                                             rect { class: "topology-grid-bg", width: "1380", height: "820", fill: "url(#topologyGrid)" }
-                                            g { transform: "translate(0 0) scale(1)",
+                                            g { transform: format!("translate(0 0) scale({})", topology_zoom()),
                                                 g { class: "topology-edge-layer",
-                                                    g { class: "topology-edge-group",
-                                                        path { class: "topology-edge online", d: "M 264 203 C 319 203, 245 203, 300 203" }
-                                                        path { class: "topology-edge-flow online", d: "M 264 203 C 319 203, 245 203, 300 203" }
-                                                        circle { class: "topology-particle", r: "3", circle { cx: "0", cy: "0", r: "1" } }
-                                                        text { class: "topology-edge-label", x: "282", y: "194", "0 ms · 0" }
+                                                    for edge in topology_edges() {
+                                                        TopoEdge { edge: edge.clone(), nodes: topology_nodes() }
                                                     }
                                                 }
                                                 g { class: "topology-node-layer",
-                                                    g { class: "topology-node online", transform: "translate(80 160)",
-                                                        rect { class: "topology-node-card", width: "184", height: "86", rx: "11" }
-                                                        circle { class: "topology-node-icon", cx: "25", cy: "25", r: "15" }
-                                                        text { class: "topology-node-icon-text", x: "25", y: "29", "CL" }
-                                                        text { class: "topology-node-label", x: "48", y: "23", "Web clients" }
-                                                        text { class: "topology-node-type", x: "48", y: "41", "CLIENT" }
-                                                        circle { class: "topology-health-dot", cx: "15", cy: "68", r: "4" }
-                                                        text { class: "topology-node-status", x: "25", y: "72", "ONLINE" }
-                                                        text { class: "topology-node-rate", x: "176", y: "72", text_anchor: "end", "0 throughput" }
-                                                    }
-                                                    g { class: "topology-node online", transform: "translate(300 160)",
-                                                        rect { class: "topology-node-card", width: "184", height: "86", rx: "11" }
-                                                        circle { class: "topology-node-icon", cx: "25", cy: "25", r: "15" }
-                                                        text { class: "topology-node-icon-text", x: "25", y: "29", "GW" }
-                                                        text { class: "topology-node-label", x: "48", y: "23", "API gateway" }
-                                                        text { class: "topology-node-type", x: "48", y: "41", "GATEWAY" }
-                                                        circle { class: "topology-health-dot", cx: "15", cy: "68", r: "4" }
-                                                        text { class: "topology-node-status", x: "25", y: "72", "ONLINE" }
-                                                        text { class: "topology-node-rate", x: "176", y: "72", text_anchor: "end", "0 throughput" }
-                                                    }
-                                                    g { class: "topology-node online", transform: "translate(520 160)",
-                                                        rect { class: "topology-node-card", width: "184", height: "86", rx: "11" }
-                                                        circle { class: "topology-node-icon", cx: "25", cy: "25", r: "15" }
-                                                        text { class: "topology-node-icon-text", x: "25", y: "29", "APP" }
-                                                        text { class: "topology-node-label", x: "48", y: "23", "FerroDB Pulse" }
-                                                        text { class: "topology-node-type", x: "48", y: "41", "APP" }
-                                                        circle { class: "topology-health-dot", cx: "15", cy: "68", r: "4" }
-                                                        text { class: "topology-node-status", x: "25", y: "72", "ONLINE" }
-                                                        text { class: "topology-node-rate", x: "176", y: "72", text_anchor: "end", "0 throughput" }
-                                                    }
-                                                    g { class: "topology-node online", transform: "translate(760 160)",
-                                                        rect { class: "topology-node-card", width: "184", height: "86", rx: "11" }
-                                                        circle { class: "topology-node-icon", cx: "25", cy: "25", r: "15" }
-                                                        text { class: "topology-node-icon-text", x: "25", y: "29", "DB" }
-                                                        text { class: "topology-node-label", x: "48", y: "23", "Application PostgreSQL" }
-                                                        text { class: "topology-node-type", x: "48", y: "41", "DB" }
-                                                        circle { class: "topology-health-dot", cx: "15", cy: "68", r: "4" }
-                                                        text { class: "topology-node-status", x: "25", y: "72", "ONLINE" }
-                                                        text { class: "topology-node-rate", x: "176", y: "72", text_anchor: "end", "0 throughput" }
+                                                    for node in topology_nodes() {
+                                                        TopoNode { node: node.clone(), nodes: topology_nodes, dragging: dragging_id, drag_start_screen: drag_start_screen, hover: hover_node, selected: selected_node }
                                                     }
                                                 }
                                             }
                                         }
+                                        if let Some(id) = hover_node() {
+                                            if let Some(n) = topology_nodes().iter().find(|n| n.id == id) {
+                                                div { class: "topology-tooltip",
+                                                    style: format!("left: {}px; top: {}px;", n.pos_x + 190.0, n.pos_y),
+                                                    strong { "{n.label}" }
+                                                    span { "Health: {n.health_status}" }
+                                                    span { "Issues: {n.open_issues_cnt}" }
+                                                }
+                                            }
+                                        }
                                         div { class: "topology-canvas-hint", "Drag nodes to arrange · Changes save automatically" }
+                                    }
+                                }
+                                if let Some(id) = selected_node() {
+                                    if let Some(n) = topology_nodes().iter().find(|n| n.id == id).cloned() {
+                                        aside { class: "topology-drawer",
+                                            div { class: "topology-drawer-head",
+                                                div { span { class: "topology-drawer-type", "{n.node_type.to_uppercase()}" } h2 { "{n.label}" } span { class: format!("status {}", n.health_status), "{n.health_status}" } }
+                                                button { class: "modal-close", onclick: move |_| selected_node.set(None), "×" }
+                                            }
+                                            div { class: "topology-drawer-body",
+                                                div { class: "topology-drawer-metrics",
+                                                    div { small { "Status" } strong { "{n.health_status}" } }
+                                                    div { small { "Issues" } strong { "{n.open_issues_cnt}" } }
+                                                    div { small { "Throughput" } strong { "{n.throughput}" } }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1159,6 +1282,50 @@ fn App() -> Element {
     }
 }
 
+fn nav_icon(target: Page) -> Element {
+    match target {
+        Page::Dashboard => rsx! {
+            svg { view_box: "0 0 24 24",
+                rect { x: "3", y: "3", width: "7", height: "7", rx: "1" }
+                rect { x: "14", y: "3", width: "7", height: "7", rx: "1" }
+                rect { x: "3", y: "14", width: "7", height: "7", rx: "1" }
+                rect { x: "14", y: "14", width: "7", height: "7", rx: "1" }
+            }
+        },
+        Page::Databases => rsx! {
+            svg { view_box: "0 0 24 24",
+                ellipse { cx: "12", cy: "5", rx: "8", ry: "3" }
+                path { d: "M4 5v6c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 11v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6" }
+            }
+        },
+        Page::Topology => rsx! {
+            svg { view_box: "0 0 24 24",
+                circle { cx: "5", cy: "6", r: "2" }
+                circle { cx: "19", cy: "6", r: "2" }
+                circle { cx: "12", cy: "18", r: "2" }
+                path { d: "M7 7l3.5 9M17 7l-3.5 9M7 6h10" }
+            }
+        },
+        Page::Users => rsx! {
+            svg { view_box: "0 0 24 24",
+                path { d: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" }
+            }
+        },
+        Page::Alerts => rsx! {
+            svg { view_box: "0 0 24 24",
+                path { d: "M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9ZM10 21h4" }
+            }
+        },
+        Page::Settings => rsx! {
+            svg { view_box: "0 0 24 24",
+                circle { cx: "12", cy: "12", r: "3" }
+                path { d: "M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-1.42 1.42-.06-.06a1.7 1.7 0 0 0-1.88-.34 1.7 1.7 0 0 0-1.04 1.56V20h-2v-.48A1.7 1.7 0 0 0 12.34 18a1.7 1.7 0 0 0-1.88.34l-.06.06-1.42-1.42.06-.06A1.7 1.7 0 0 0 9.38 15a1.7 1.7 0 0 0-1.56-1.04H7.3v-2h.52A1.7 1.7 0 0 0 9.38 10a1.7 1.7 0 0 0-.34-1.88l-.06-.06 1.42-1.42.06.06A1.7 1.7 0 0 0 12.34 7a1.7 1.7 0 0 0 1.06-1.56V5h2v.44A1.7 1.7 0 0 0 16.44 7a1.7 1.7 0 0 0 1.88-.34l.06-.06 1.42 1.42-.06.06A1.7 1.7 0 0 0 19.38 10a1.7 1.7 0 0 0 1.56 1.04h.46v2h-.46A1.7 1.7 0 0 0 19.4 15Z" }
+            }
+        },
+        Page::Detail => rsx! { svg {} },
+    }
+}
+
 #[component]
 fn NavButton(
     label: &'static str,
@@ -1170,16 +1337,39 @@ fn NavButton(
         button {
             class: if target == active { "nav-item active" } else { "nav-item" },
             onclick: move |_| on_click.call(()),
+            {nav_icon(target)}
             span { "{label}" }
         }
     }
 }
 
+fn metric_icon_variant(label: &str) -> Element {
+    match label {
+        "Monitored databases" => rsx! {
+            svg { view_box: "0 0 24 24",
+                ellipse { cx: "12", cy: "5", rx: "8", ry: "3" }
+                path { d: "M4 5v6c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 11v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6" }
+            }
+        },
+        "Application" => rsx! { svg { view_box: "0 0 24 24", path { d: "M3 12h4l3-7 4 14 3-7h4" } } },
+        "Authentication" => rsx! { svg { view_box: "0 0 24 24", path { d: "M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11ZM9 12l2 2 4-4" } } },
+        "Cache" => rsx! { svg { view_box: "0 0 24 24", path { d: "M12 3L3.5 7.2 12 11l8.5-3.8L12 3Zm-8.5 7v5L12 19l8.5-4v-5L12 14l-8.5-4Zm0 6.7V21l8.5 2 8.5-2v-4.3L12 21l-8.5-4.3ZM8 9.2l4 1.8 4-1.8-4-1.8-4 1.8Zm0 6.5l4 1.8 4-1.8-4-1.8-4 1.8Z" } } },
+        _ => rsx! { svg { view_box: "0 0 24 24", path { d: "M12 2L2 7l10 5 10-5-10-5ZM2 17l10 5 10-5M2 12l10 5 10-5" } } },
+    }
+}
+
 #[component]
 fn MetricCard(label: &'static str, value: String, detail: &'static str) -> Element {
+    let trend_color = match detail {
+        "From PostgreSQL inventory" => "up",
+        _ => "up",
+    };
     rsx! {
         article { class: "metric-card",
-            div { class: "metric-head", span { class: "metric-icon green", "●" }, span { class: "trend up", "{detail}" } }
+            div { class: "metric-head",
+                span { class: format!("metric-icon {}", metric_color(label)), {metric_icon_variant(label)} }
+                span { class: format!("trend {}", trend_color), "{detail}" }
+            }
             div { class: "metric-value", "{value}" }
             div { class: "metric-label", "{label}" }
         }
