@@ -64,6 +64,9 @@ let topologyEventSlug = null;
 let currentNavView = "dashboard";
 let detailReturnView = "dashboard";
 let selectedMetricRange = "1h";
+let detailMetricsTimer = null;
+let detailMetricsRequest = 0;
+let detailMetricsErrorNotified = false;
 let applicationStateLoaded = false;
 let stateSaveQueue = Promise.resolve();
 
@@ -1365,6 +1368,9 @@ function openDetail(id) {
 }
 
 function renderDetailPage(db, navigate = true) {
+  clearInterval(detailMetricsTimer);
+  detailMetricsTimer = null;
+  detailMetricsRequest++;
   detailReturnView = currentNavView;
   if (navigate) history.pushState({ detailId:db.id }, "", `/databases/${db.id}/metrics?range=1h`);
   document.getElementById("dashboardView").classList.add("hidden");
@@ -1386,14 +1392,14 @@ function renderDetailPage(db, navigate = true) {
     </div>
     <div class="custom-range-bar ${selectedMetricRange === "custom" ? "" : "hidden"}" id="customRangeBar"><label>From <input id="rangeFrom" type="datetime-local"></label><label>To <input id="rangeTo" type="datetime-local"></label><button id="applyCustomRange" class="primary-button">Apply range</button></div>
     <section class="detail-metrics">
-      <article><span>CPU usage</span><strong>${db.status === "DOWN" ? "0" : "38"}%</strong><small>${metricRangeLabel}</small></article>
-      <article><span>Memory usage</span><strong>${db.status === "DOWN" ? "0" : "62"}%</strong><small>${metricRangeLabel}</small></article>
-      <article><span>Active connections</span><strong>${db.connections}</strong><small>${db.status}</small></article>
-      <article><span>TPS</span><strong>${db.tps}</strong><small>Transactions/sec</small></article>
+      <article><span>FerroDB host CPU</span><strong id="detailCpuValue">—</strong><small>Live host measurement</small></article>
+      <article><span>FerroDB host memory</span><strong id="detailMemoryValue">—</strong><small>Live host measurement</small></article>
+      <article><span>App PostgreSQL sessions</span><strong id="detailSessionsValue">—</strong><small>Current sessions</small></article>
+      <article><span>App PostgreSQL transactions/s</span><strong id="detailTpsValue">—</strong><small>Measured from PostgreSQL counters</small></article>
     </section>
     <section class="detail-charts">
-      <article class="detail-chart-card"><div class="chart-card-heading"><div><strong>CPU & memory</strong><small>Resource utilization</small></div><span class="sample-label">Sample</span></div>${largeChart()}</article>
-      <article class="detail-chart-card"><div class="chart-card-heading"><div><strong>Transactions & queries</strong><small>Throughput</small></div><span class="sample-label">Sample</span></div>${largeChart(true)}</article>
+      <article class="detail-chart-card"><div class="chart-card-heading"><div><strong>CPU & memory</strong><small>FerroDB host resource utilization</small></div><span class="live-label"><i></i>Live</span></div><div id="hostMetricChart" class="detail-chart-content"><span class="metric-chart-empty">Waiting for live host metrics…</span></div></article>
+      <article class="detail-chart-card"><div class="chart-card-heading"><div><strong>Transactions & queries</strong><small>App PostgreSQL throughput · transactions/s and rows/s</small></div><span class="live-label"><i></i>Live</span></div><div id="databaseMetricChart" class="detail-chart-content"><span class="metric-chart-empty">Waiting for PostgreSQL metrics…</span></div></article>
     </section>
     ${db.type === "ORACLE" ? `<section class="oracle-observability">
       <article class="database-panel"><div class="panel-toolbar"><strong>Oracle instance health</strong><span class="status ${db.status.toLowerCase()}">${db.status}</span></div><div class="oracle-health-grid">
@@ -1450,7 +1456,7 @@ function renderDetailPage(db, navigate = true) {
     view.querySelectorAll("[data-range]").forEach(item => item.classList.remove("active"));
     button.classList.add("active");
     history.replaceState({ detailId:db.id }, "", `/databases/${db.id}/metrics?range=${selectedMetricRange}`);
-    toast(`Time range changed to ${selectedMetricRange}`);
+    refreshDetailMetrics(db);
   }));
   view.querySelector("#applyCustomRange").addEventListener("click", () => {
     const from = view.querySelector("#rangeFrom").value;
@@ -1458,14 +1464,102 @@ function renderDetailPage(db, navigate = true) {
     if (!from || !to || new Date(to) <= new Date(from)) { toast("Choose a valid custom date range"); return; }
     selectedMetricRange = "custom";
     history.replaceState({ detailId:db.id }, "", `/databases/${db.id}/metrics?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
-    toast("Custom range applied to the charts");
+    refreshDetailMetrics(db, { from, to });
   });
-  view.querySelector("#detailRefresh").addEventListener("click", () => toast("Metrics refreshed"));
+  view.querySelector("#detailRefresh").addEventListener("click", () => refreshDetailMetrics(db));
+  refreshDetailMetrics(db);
+  detailMetricsTimer = setInterval(() => refreshDetailMetrics(db), 10000);
 }
 
-function largeChart(blue = false) {
-  const color = blue ? "#557baf" : "#43866a";
-  return `<svg viewBox="0 0 700 210" preserveAspectRatio="none"><defs><linearGradient id="detailFill${blue}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${color}" stop-opacity=".18"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient></defs><g stroke="#edf0ee" stroke-width="1"><path d="M0 40h700M0 80h700M0 120h700M0 160h700M0 200h700"/></g><path d="M0 170 C60 155,90 168,145 132 S220 145,275 108 S350 118,410 82 S500 96,555 58 S640 72,700 38 L700 210 L0 210Z" fill="url(#detailFill${blue})"/><path d="M0 170 C60 155,90 168,145 132 S220 145,275 108 S350 118,410 82 S500 96,555 58 S640 72,700 38" fill="none" stroke="${color}" stroke-width="3"/></svg>`;
+function renderMetricChart(points, series, chartId) {
+  if (!points.length) return `<div class="metric-chart-empty">No PostgreSQL samples in this time range yet.</div>`;
+  const width = 700;
+  const height = 205;
+  const left = 42;
+  const right = 12;
+  const top = 12;
+  const bottom = 29;
+  const plotWidth = width - left - right;
+  const plotHeight = height - top - bottom;
+  const maxValue = Math.max(1, ...series.flatMap(item => points.map(point => Number(point[item.key]) || 0)));
+  const xAt = index => left + (points.length < 2 ? plotWidth / 2 : index / (points.length - 1) * plotWidth);
+  const yAt = value => top + plotHeight - (Math.max(0, Number(value) || 0) / maxValue) * plotHeight;
+  const grid = [0, 1, 2, 3].map(index => {
+    const ratio = index / 3;
+    const y = top + ratio * plotHeight;
+    const label = (maxValue * (1 - ratio)).toLocaleString(undefined, { maximumFractionDigits:1 });
+    return `<path d="M${left} ${y}H${width - right}" class="metric-grid-line"/><text x="${left - 6}" y="${y + 3}" text-anchor="end" class="metric-axis-label">${label}</text>`;
+  }).join("");
+  const lines = series.map((item, seriesIndex) => {
+    const coordinates = points.map((point, index) => `${xAt(index)},${yAt(point[item.key])}`);
+    const linePath = coordinates.map((position, index) => `${index ? "L" : "M"}${position}`).join(" ");
+    const firstX = xAt(0);
+    const lastX = xAt(points.length - 1);
+    const areaPath = `${linePath} L${lastX},${top + plotHeight} L${firstX},${top + plotHeight} Z`;
+    const gradientId = `${chartId}-fill-${seriesIndex}`;
+    return `<defs><linearGradient id="${gradientId}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${item.color}" stop-opacity=".2"/><stop offset="1" stop-color="${item.color}" stop-opacity="0"/></linearGradient></defs><path d="${areaPath}" fill="url(#${gradientId})"/><path d="${linePath}" fill="none" stroke="${item.color}" stroke-width="2.5" vector-effect="non-scaling-stroke"/>`;
+  }).join("");
+  const timeAt = index => new Date(points[index].timestamp).toLocaleTimeString([], { hour:"2-digit", minute:"2-digit", second:"2-digit" });
+  const labels = [...new Set([0, Math.floor((points.length - 1) / 2), points.length - 1])].map(index =>
+    `<text x="${xAt(index)}" y="${height - 5}" text-anchor="${index === 0 ? "start" : index === points.length - 1 ? "end" : "middle"}" class="metric-axis-label">${escapeTopologyText(timeAt(index))}</text>`
+  ).join("");
+  return `<svg class="live-metric-chart" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="Live PostgreSQL metrics chart"><g>${grid}</g>${lines}<g>${labels}</g></svg><div class="metric-chart-legend">${series.map(item => `<span><i style="background:${item.color}"></i>${escapeTopologyText(item.label)}</span>`).join("")}<small>Latest ${new Date(points[points.length - 1].timestamp).toLocaleTimeString()}</small></div>`;
+}
+
+async function refreshDetailMetrics(db, customRange = null) {
+  const hostChart = document.getElementById("hostMetricChart");
+  const databaseChart = document.getElementById("databaseMetricChart");
+  if (!hostChart || !databaseChart || document.getElementById("detailView").classList.contains("hidden")) return;
+  const requestId = ++detailMetricsRequest;
+  const params = new URLSearchParams({ range:selectedMetricRange === "custom" ? "1h" : selectedMetricRange });
+  let selectedCustomRange = customRange;
+  if (!selectedCustomRange && selectedMetricRange === "custom") {
+    selectedCustomRange = {
+      from:document.getElementById("rangeFrom").value,
+      to:document.getElementById("rangeTo").value
+    };
+  }
+  if (selectedCustomRange?.from && selectedCustomRange?.to) {
+    params.set("from", selectedCustomRange.from);
+    params.set("to", selectedCustomRange.to);
+  }
+  try {
+    const response = await fetch(`/api/v1/metrics/postgres?${params}`);
+    if (!response.ok) throw new Error(`Metrics request failed with HTTP ${response.status}`);
+    const result = await response.json();
+    if (requestId !== detailMetricsRequest || document.getElementById("detailView").classList.contains("hidden")) return;
+    const points = Array.isArray(result.metrics) ? result.metrics : [];
+    const latest = result.current || points[points.length - 1];
+    if (!latest) {
+      hostChart.innerHTML = `<div class="metric-chart-empty">No host metrics are available yet.</div>`;
+      databaseChart.innerHTML = `<div class="metric-chart-empty">No PostgreSQL metrics are available yet.</div>`;
+      return;
+    }
+    document.getElementById("detailCpuValue").textContent = `${latest.hostCpuPct.toFixed(1)}%`;
+    document.getElementById("detailMemoryValue").textContent = `${latest.hostMemoryPct.toFixed(1)}%`;
+    document.getElementById("detailSessionsValue").textContent = latest.activeSessions.toLocaleString();
+    document.getElementById("detailTpsValue").textContent = latest.transactionsPerSec.toFixed(2);
+    hostChart.innerHTML = renderMetricChart(points, [
+      { key:"hostCpuPct", label:"Host CPU %", color:"#43866a" },
+      { key:"hostMemoryPct", label:"Host memory %", color:"#557baf" }
+    ], "host-metrics");
+    databaseChart.innerHTML = renderMetricChart(points, [
+      { key:"transactionsPerSec", label:"Transactions/s", color:"#43866a" },
+      { key:"rowsPerSec", label:"Rows processed/s", color:"#557baf" }
+    ], "postgres-throughput");
+    hostChart.dataset.source = result.source?.host || "FerroDB host";
+    databaseChart.dataset.source = result.source?.database || "PostgreSQL";
+    detailMetricsErrorNotified = false;
+  } catch (error) {
+    console.error("Could not refresh PostgreSQL metrics:", error);
+    if (requestId !== detailMetricsRequest) return;
+    hostChart.innerHTML = `<div class="metric-chart-empty error">Live host metrics could not be loaded.</div>`;
+    databaseChart.innerHTML = `<div class="metric-chart-empty error">PostgreSQL metrics could not be loaded.</div>`;
+    if (!detailMetricsErrorNotified) {
+      toast("Live metrics are unavailable. Check the PostgreSQL connection.");
+      detailMetricsErrorNotified = true;
+    }
+  }
 }
 
 function openDatabaseForm(db = null) {

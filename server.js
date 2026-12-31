@@ -2,6 +2,7 @@ require("dotenv").config();
 
 const http = require("http");
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 const { Pool } = require("pg");
 const { createClient } = require("redis");
@@ -11,6 +12,11 @@ const root = __dirname;
 const port = Number(process.env.PORT || 8080);
 const appVersion = require("./package.json").version;
 const topologyCachePrefix = "mon:v1:topo:graph:";
+let previousCpuTimes = null;
+let lastMetricsPruneAt = 0;
+let lastMetricSampleAt = 0;
+let lastMetricSample = null;
+let metricSampleInFlight = null;
 const types = {
   ".html": "text/html; charset=utf-8",
   ".css": "text/css; charset=utf-8",
@@ -222,6 +228,131 @@ function autoLayoutTopology(view) {
   return view;
 }
 
+function readHostCpuPercent() {
+  const current = os.cpus().map(cpu => cpu.times);
+  if (!previousCpuTimes || previousCpuTimes.length !== current.length) {
+    previousCpuTimes = current;
+    return 0;
+  }
+  let busyDelta = 0;
+  let totalDelta = 0;
+  current.forEach((cpu, index) => {
+    const previous = previousCpuTimes[index];
+    const total = cpu.user + cpu.nice + cpu.sys + cpu.idle + cpu.irq;
+    const previousTotal = previous.user + previous.nice + previous.sys + previous.idle + previous.irq;
+    busyDelta += (cpu.user + cpu.nice + cpu.sys + cpu.irq) -
+      (previous.user + previous.nice + previous.sys + previous.irq);
+    totalDelta += total - previousTotal;
+  });
+  previousCpuTimes = current;
+  return totalDelta > 0 ? Math.max(0, Math.min(100, busyDelta / totalDelta * 100)) : 0;
+}
+
+async function capturePostgresMetrics(pool) {
+  const [databaseResult, previousResult] = await Promise.all([
+    pool.query(`
+      SELECT
+        current_database() AS database_name,
+        (stats.xact_commit + stats.xact_rollback)::text AS transactions_total,
+        (stats.tup_returned + stats.tup_fetched + stats.tup_inserted + stats.tup_updated + stats.tup_deleted)::text AS rows_processed_total,
+        CASE WHEN stats.blks_hit + stats.blks_read = 0 THEN 0
+             ELSE ROUND(stats.blks_hit::numeric * 100 / (stats.blks_hit + stats.blks_read), 2) END AS cache_hit_pct,
+        (SELECT COUNT(*)::integer FROM pg_stat_activity WHERE datname = current_database()) AS active_sessions,
+        pg_database_size(current_database())::text AS database_size_bytes
+      FROM pg_stat_database AS stats
+      WHERE stats.datname = current_database()
+    `),
+    pool.query(`
+      SELECT sampled_at, transactions_total, rows_processed_total
+      FROM resource.postgres_metric_samples
+      ORDER BY sampled_at DESC LIMIT 1
+    `)
+  ]);
+  const database = databaseResult.rows[0];
+  if (!database) throw new Error("PostgreSQL statistics are unavailable for the current database");
+
+  const sampledAt = new Date();
+  const previous = previousResult.rows[0];
+  const elapsedSeconds = previous
+    ? Math.max(0.001, (sampledAt.getTime() - new Date(previous.sampled_at).getTime()) / 1000)
+    : 0;
+  const counterRate = (current, earlier) => {
+    if (!earlier || elapsedSeconds === 0) return 0;
+    const delta = BigInt(current) - BigInt(earlier);
+    return delta > 0n ? Number(delta) / elapsedSeconds : 0;
+  };
+  const hostMemoryTotalBytes = os.totalmem();
+  const hostMemoryUsedBytes = hostMemoryTotalBytes - os.freemem();
+  const values = {
+    sampledAt,
+    hostCpuPct:readHostCpuPercent(),
+    hostMemoryPct:hostMemoryTotalBytes ? hostMemoryUsedBytes / hostMemoryTotalBytes * 100 : 0,
+    hostMemoryUsedBytes,
+    hostMemoryTotalBytes,
+    databaseName:database.database_name,
+    transactionsTotal:database.transactions_total,
+    rowsProcessedTotal:database.rows_processed_total,
+    transactionsPerSec:counterRate(database.transactions_total, previous?.transactions_total),
+    rowsPerSec:counterRate(database.rows_processed_total, previous?.rows_processed_total),
+    cacheHitPct:Number(database.cache_hit_pct),
+    activeSessions:database.active_sessions,
+    databaseSizeBytes:database.database_size_bytes
+  };
+  const result = await pool.query(
+    `INSERT INTO resource.postgres_metric_samples
+       (sampled_at, host_cpu_pct, host_memory_pct, host_memory_used_bytes, host_memory_total_bytes,
+        database_name, transactions_total, rows_processed_total, transactions_per_sec, rows_per_sec,
+        cache_hit_pct, active_sessions, database_size_bytes)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+     RETURNING sampled_at, host_cpu_pct, host_memory_pct, host_memory_used_bytes, host_memory_total_bytes,
+       database_name, transactions_per_sec, rows_per_sec, cache_hit_pct, active_sessions, database_size_bytes`,
+    [values.sampledAt, values.hostCpuPct, values.hostMemoryPct, values.hostMemoryUsedBytes,
+      values.hostMemoryTotalBytes, values.databaseName, values.transactionsTotal,
+      values.rowsProcessedTotal, values.transactionsPerSec, values.rowsPerSec,
+      values.cacheHitPct, values.activeSessions, values.databaseSizeBytes]
+  );
+  if (Date.now() - lastMetricsPruneAt > 3600000) {
+    await pool.query("DELETE FROM resource.postgres_metric_samples WHERE sampled_at < NOW() - INTERVAL '90 days'");
+    lastMetricsPruneAt = Date.now();
+  }
+  return result.rows[0];
+}
+
+async function getCurrentPostgresMetric(pool) {
+  if (metricSampleInFlight) return metricSampleInFlight;
+  if (lastMetricSample && Date.now() - lastMetricSampleAt < 5000) return lastMetricSample;
+  metricSampleInFlight = capturePostgresMetrics(pool);
+  try {
+    lastMetricSample = await metricSampleInFlight;
+    lastMetricSampleAt = Date.now();
+    return lastMetricSample;
+  } finally {
+    metricSampleInFlight = null;
+  }
+}
+
+async function readPostgresMetricHistory(pool, rangeSeconds, rangeFrom = null, rangeTo = null) {
+  const fromTo = rangeFrom && rangeTo;
+  const result = await pool.query(
+    `WITH windowed AS (
+       SELECT sampled_at, host_cpu_pct, host_memory_pct, database_name,
+              transactions_per_sec, rows_per_sec, cache_hit_pct, active_sessions, database_size_bytes,
+              ROW_NUMBER() OVER (ORDER BY sampled_at) AS row_number,
+              COUNT(*) OVER () AS total_rows
+       FROM resource.postgres_metric_samples
+       WHERE ${fromTo ? "sampled_at BETWEEN $1::timestamptz AND $2::timestamptz" : "sampled_at >= NOW() - ($1 * INTERVAL '1 second')"}
+     )
+     SELECT sampled_at, host_cpu_pct, host_memory_pct, database_name,
+            transactions_per_sec, rows_per_sec, cache_hit_pct, active_sessions, database_size_bytes
+     FROM windowed
+     WHERE row_number = 1 OR row_number = total_rows
+        OR MOD(row_number, GREATEST(1, CEIL(total_rows::numeric / 300)::bigint)) = 0
+     ORDER BY sampled_at`,
+    fromTo ? [rangeFrom, rangeTo] : [rangeSeconds]
+  );
+  return result.rows;
+}
+
 async function saveTopologyLayout(pool, slug, update, reason = "drag_save") {
   const client = await pool.connect();
   try {
@@ -275,6 +406,25 @@ async function saveTopologyLayout(pool, slug, update, reason = "drag_save") {
 async function initializeTopologyTables(pool) {
   await pool.query("CREATE SCHEMA IF NOT EXISTS master");
   await pool.query("CREATE SCHEMA IF NOT EXISTS resource");
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS resource.postgres_metric_samples (
+      id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+      sampled_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      host_cpu_pct DOUBLE PRECISION NOT NULL,
+      host_memory_pct DOUBLE PRECISION NOT NULL,
+      host_memory_used_bytes BIGINT NOT NULL,
+      host_memory_total_bytes BIGINT NOT NULL,
+      database_name TEXT NOT NULL,
+      transactions_total BIGINT NOT NULL,
+      rows_processed_total BIGINT NOT NULL,
+      transactions_per_sec DOUBLE PRECISION NOT NULL,
+      rows_per_sec DOUBLE PRECISION NOT NULL,
+      cache_hit_pct DOUBLE PRECISION NOT NULL,
+      active_sessions INTEGER NOT NULL,
+      database_size_bytes BIGINT NOT NULL
+    )
+  `);
+  await pool.query("CREATE INDEX IF NOT EXISTS idx_postgres_metric_samples_time ON resource.postgres_metric_samples(sampled_at DESC)");
   await pool.query(`
     CREATE TABLE IF NOT EXISTS master.topology_views (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -525,6 +675,47 @@ function createServer(pool, redis = null) {
     const requestPath = requestUrl.pathname;
 
     try {
+      if (requestPath === "/api/v1/metrics/postgres" && req.method === "GET") {
+        const ranges = { "1m":60, "15m":900, "1h":3600, "24h":86400, "7d":604800, "30d":2592000, "90d":7776000 };
+        const range = requestUrl.searchParams.get("range") || "1h";
+        const rangeFrom = requestUrl.searchParams.get("from");
+        const rangeTo = requestUrl.searchParams.get("to");
+        const isCustomRange = Boolean(rangeFrom || rangeTo);
+        const rangeSeconds = ranges[range] || (isCustomRange ? ranges["1h"] : null);
+        if (!rangeSeconds) {
+          sendJson(res, 400, { error:"Unsupported metrics time range" });
+          return;
+        }
+        if (isCustomRange) {
+          const fromTime = new Date(rangeFrom);
+          const toTime = new Date(rangeTo);
+          if (!rangeFrom || !rangeTo || Number.isNaN(fromTime.getTime()) || Number.isNaN(toTime.getTime()) ||
+              toTime <= fromTime || toTime - fromTime > 7776000000) {
+            sendJson(res, 400, { error:"Custom metrics range must be valid and no longer than 90 days" });
+            return;
+          }
+        }
+        const current = await getCurrentPostgresMetric(pool);
+        const metrics = await readPostgresMetricHistory(pool, rangeSeconds, isCustomRange ? rangeFrom : null, isCustomRange ? rangeTo : null);
+        const serializeMetric = metric => ({
+          timestamp:metric.sampled_at,
+          hostCpuPct:Number(metric.host_cpu_pct),
+          hostMemoryPct:Number(metric.host_memory_pct),
+          databaseName:metric.database_name,
+          transactionsPerSec:Number(metric.transactions_per_sec),
+          rowsPerSec:Number(metric.rows_per_sec),
+          cacheHitPct:Number(metric.cache_hit_pct),
+          activeSessions:Number(metric.active_sessions),
+          databaseSizeBytes:Number(metric.database_size_bytes)
+        });
+        sendJson(res, 200, {
+          source:{ type:"postgresql", database:current.database_name, host:os.hostname(), sampleIntervalSeconds:10 },
+          current:serializeMetric(current),
+          metrics:metrics.map(serializeMetric)
+        });
+        return;
+      }
+
       const eventsMatch = requestPath.match(/^\/api\/v1\/topology\/views\/([a-z0-9-]+)\/events$/);
       if (eventsMatch && req.method === "GET") {
         const view = await readTopologyView(pool, eventsMatch[1]);
@@ -679,13 +870,6 @@ function createServer(pool, redis = null) {
         sendJson(res, statusCode, {
           error:statusCode < 500 ? error.message : "Request could not be completed"
         });
-        server.on("close", () => {
-          for (const clients of topologyClients.values()) {
-            for (const client of clients) client.end();
-          }
-          if (subscriber?.isOpen) subscriber.quit().catch(error => console.warn("Could not close topology subscriber:", error.message));
-        });
-        return server;
       }
       return;
     }
@@ -709,6 +893,15 @@ function createServer(pool, redis = null) {
       res.end(data);
     });
   });
+  server.on("close", () => {
+    for (const clients of topologyClients.values()) {
+      for (const client of clients) client.end();
+    }
+    if (subscriber?.isOpen) {
+      subscriber.quit().catch(error => console.warn("Could not close topology subscriber:", error.message));
+    }
+  });
+  return server;
 }
 
 async function connectRedis() {
@@ -763,10 +956,13 @@ if (require.main === module) {
 
 module.exports = {
   autoLayoutTopology,
+  capturePostgresMetrics,
   createServer,
+  getCurrentPostgresMetric,
   initializeDatabase,
   isApplicationState,
   isTopologyLayoutUpdate,
+  readPostgresMetricHistory,
   listTopologyViews,
   readTopologyView,
   saveTopologyLayout
