@@ -1343,6 +1343,16 @@ fn NavButton(
     }
 }
 
+fn metric_color(label: &str) -> &'static str {
+    match label {
+        "Monitored databases" => "green",
+        "Application" => "blue",
+        "Authentication" => "purple",
+        "Cache" => "amber",
+        _ => "green",
+    }
+}
+
 fn metric_icon_variant(label: &str) -> Element {
     match label {
         "Monitored databases" => rsx! {
