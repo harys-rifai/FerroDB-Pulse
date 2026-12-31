@@ -79,26 +79,112 @@ function isApplicationState(value) {
 }
 
 const applicationCollections = {
-  databases:"app_databases",
-  users:"app_users",
-  alerts:"app_alerts",
-  alertRules:"app_alert_rules",
-  maintenanceWindows:"app_maintenance_windows"
+  databases:{
+    table:"master.monitored_databases",
+    fields:[
+      ["id","id","number"], ["name","name"], ["dbName","db_name"], ["host","host"],
+      ["port","port","number"], ["type","db_type"], ["connections","connections","number"],
+      ["tps","tps"], ["status","status"], ["isSaas","is_saas","boolean"],
+      ["isActive","is_active","boolean"], ["config","connection_config","json"]
+    ]
+  },
+  users:{
+    table:"master.users",
+    fields:[
+      ["id","id","number"], ["name","full_name"], ["username","username"],
+      ["email","email"], ["password","password"], ["role","role"],
+      ["status","status"], ["lastLogin","last_login"]
+    ]
+  },
+  alerts:{
+    table:"master.alerts",
+    fields:[
+      ["id","id","number"], ["ruleId","rule_id"], ["severity","severity"],
+      ["database","database_name"], ["databaseId","database_id","number"],
+      ["title","title"], ["message","message"], ["time","occurred_at"],
+      ["metric","metric"], ["value","value"], ["state","state"],
+      ["silenceUntil","silence_until"], ["ackBy","ack_by"], ["ackAt","ack_at"]
+    ]
+  },
+  alertRules:{
+    table:"master.alert_rules",
+    fields:[
+      ["id","id","number"], ["name","name"], ["metric","metric"], ["operator","operator"],
+      ["threshold","threshold","json"], ["recovery","recovery","json"], ["severity","severity"],
+      ["duration","duration_seconds","number"], ["cooldown","cooldown_seconds","number"],
+      ["enabled","enabled","boolean"], ["channels","channels","array"]
+    ]
+  },
+  maintenanceWindows:{
+    table:"master.maintenance_windows",
+    fields:[
+      ["id","id","number"], ["databaseId","database_id","number"], ["reason","reason"],
+      ["startsAt","starts_at"], ["endsAt","ends_at"]
+    ]
+  },
+  auditLogs:{
+    table:"master.audit_logs",
+    fields:[
+      ["at","created_at_text"], ["actor","actor"], ["action","action"],
+      ["target","target"], ["detail","detail"], ["level","level"]
+    ]
+  }
 };
+
+function recordExtraFields(record, fields) {
+  const knownFields = new Set(fields.map(([key]) => key));
+  return Object.fromEntries(Object.entries(record).filter(([key]) => !knownFields.has(key)));
+}
+
+function recordFromRow(row, fields) {
+  const record = { ...row.extra_json };
+  const presentFields = new Set(row.present_fields);
+  for (const [key, column, kind] of fields) {
+    if (!presentFields.has(key)) continue;
+    const value = row[column];
+    record[key] = kind === "number" && value !== null ? Number(value) : value;
+  }
+  return record;
+}
+
+async function insertApplicationRecord(client, descriptor, record, sortOrder) {
+  const columns = ["sort_order", "present_fields", "extra_json"];
+  const values = [sortOrder, Object.keys(record), JSON.stringify(recordExtraFields(record, descriptor.fields))];
+  const placeholders = ["$1", "$2", "$3::jsonb"];
+  for (const [key, column, kind] of descriptor.fields) {
+    columns.push(column);
+    const index = values.length + 1;
+    const value = Object.prototype.hasOwnProperty.call(record, key) ? record[key] : null;
+    values.push(kind === "json" && value !== null ? JSON.stringify(value) : value);
+    placeholders.push(kind === "json" ? `$${index}::jsonb` : `$${index}`);
+  }
+  await client.query(
+    `INSERT INTO ${descriptor.table} (${columns.join(", ")})
+     VALUES (${placeholders.join(", ")})`,
+    values
+  );
+}
 
 async function readApplicationState(pool) {
   const collectionEntries = Object.entries(applicationCollections);
-  const collectionResults = await Promise.all(collectionEntries.map(([, table]) =>
-    pool.query(`SELECT record_json FROM public.${table} ORDER BY id`)
+  const collectionResults = await Promise.all(collectionEntries.map(([, descriptor]) =>
+    pool.query(
+      `SELECT sort_order, present_fields, extra_json, ${descriptor.fields.map(([, column]) => column).join(", ")}
+       FROM ${descriptor.table}
+       ORDER BY sort_order, id`
+    )
   ));
   const auditResult = await pool.query(
-    "SELECT record_json FROM public.app_audit_logs ORDER BY id"
+    `SELECT sort_order, present_fields, extra_json,
+            ${applicationCollections.auditLogs.fields.map(([, column]) => column).join(", ")}
+     FROM ${applicationCollections.auditLogs.table}
+     ORDER BY sort_order, id`
   );
   const settingsResult = await pool.query(
-    "SELECT setting_key, setting_json FROM public.app_settings ORDER BY setting_key"
+    "SELECT setting_key, setting_json FROM master.app_settings ORDER BY setting_key"
   );
   const initializedResult = await pool.query(
-    "SELECT id FROM public.app_data_state WHERE id = 1"
+    "SELECT id FROM master.app_data_state WHERE id = 1"
   );
   const hasData = collectionResults.some(result => result.rows.length > 0) ||
     auditResult.rows.length > 0 || settingsResult.rows.length > 0 || initializedResult.rows.length > 0;
@@ -106,43 +192,37 @@ async function readApplicationState(pool) {
 
   const state = {};
   collectionEntries.forEach(([key], index) => {
-    state[key] = collectionResults[index].rows.map(row => row.record_json);
+    state[key] = collectionResults[index].rows.map(row => recordFromRow(row, applicationCollections[key].fields));
   });
-  state.auditLogs = auditResult.rows.map(row => row.record_json);
+  state.auditLogs = auditResult.rows.map(row => recordFromRow(row, applicationCollections.auditLogs.fields));
   state.settings = Object.fromEntries(settingsResult.rows.map(row => [row.setting_key, row.setting_json]));
   return state;
 }
 
 async function replaceApplicationState(client, state) {
-  for (const table of Object.values(applicationCollections)) {
-    await client.query(`DELETE FROM public.${table}`);
+  for (const descriptor of Object.values(applicationCollections)) {
+    await client.query(`DELETE FROM ${descriptor.table}`);
   }
-  await client.query("DELETE FROM public.app_audit_logs");
-  await client.query("DELETE FROM public.app_settings");
+  await client.query(`DELETE FROM ${applicationCollections.auditLogs.table}`);
+  await client.query("DELETE FROM master.app_settings");
 
-  for (const [collection, table] of Object.entries(applicationCollections)) {
-    for (const record of state[collection]) {
-      await client.query(
-        `INSERT INTO public.${table} (id, record_json) VALUES ($1, $2::jsonb)`,
-        [record.id, JSON.stringify(record)]
-      );
+  for (const [collection, descriptor] of Object.entries(applicationCollections)) {
+    for (const [sortOrder, record] of state[collection].entries()) {
+      await insertApplicationRecord(client, descriptor, record, sortOrder);
     }
   }
-  for (const record of state.auditLogs) {
-    await client.query(
-      "INSERT INTO public.app_audit_logs (record_json) VALUES ($1::jsonb)",
-      [JSON.stringify(record)]
-    );
+  for (const [sortOrder, record] of state.auditLogs.entries()) {
+    await insertApplicationRecord(client, applicationCollections.auditLogs, record, sortOrder);
   }
   for (const [key, value] of Object.entries(state.settings)) {
     await client.query(
-      `INSERT INTO public.app_settings (setting_key, setting_json)
+      `INSERT INTO master.app_settings (setting_key, setting_json)
        VALUES ($1, $2::jsonb)`,
       [key, JSON.stringify(value)]
     );
   }
   await client.query(
-    `INSERT INTO public.app_data_state (id, updated_at)
+    `INSERT INTO master.app_data_state (id, updated_at)
      VALUES (1, NOW())
      ON CONFLICT (id) DO UPDATE SET updated_at = NOW()`
   );
@@ -691,29 +771,63 @@ async function seedTopology(pool) {
 }
 
 async function initializeApplicationDataTables(pool) {
-  for (const table of Object.values(applicationCollections)) {
-    await pool.query(`
-      CREATE TABLE IF NOT EXISTS public.${table} (
-        id BIGINT PRIMARY KEY,
-        record_json JSONB NOT NULL
-      )
-    `);
-  }
+  const recordColumns = `
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    present_fields TEXT[] NOT NULL DEFAULT '{}',
+    extra_json JSONB NOT NULL DEFAULT '{}'::jsonb
+  `;
   await pool.query(`
-    CREATE TABLE IF NOT EXISTS public.app_audit_logs (
-      id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-      record_json JSONB NOT NULL
+    CREATE TABLE IF NOT EXISTS master.monitored_databases (
+      id BIGINT PRIMARY KEY, ${recordColumns},
+      name TEXT, db_name TEXT, host TEXT, port INTEGER, db_type TEXT,
+      connections INTEGER, tps TEXT, status TEXT, is_saas BOOLEAN, is_active BOOLEAN,
+      connection_config JSONB
     )
   `);
   await pool.query(`
-    CREATE TABLE IF NOT EXISTS public.app_settings (
+    CREATE TABLE IF NOT EXISTS master.users (
+      id BIGINT PRIMARY KEY, ${recordColumns},
+      full_name TEXT, username TEXT, email TEXT, password TEXT, role TEXT,
+      status TEXT, last_login TEXT
+    )
+  `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS master.alerts (
+      id BIGINT PRIMARY KEY, ${recordColumns},
+      rule_id TEXT, severity TEXT, database_name TEXT, database_id BIGINT, title TEXT,
+      message TEXT, occurred_at TEXT, metric TEXT, value JSONB, state TEXT,
+      silence_until TEXT, ack_by TEXT, ack_at TEXT
+    )
+  `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS master.alert_rules (
+      id BIGINT PRIMARY KEY, ${recordColumns},
+      name TEXT, metric TEXT, operator TEXT, threshold JSONB, recovery JSONB,
+      severity TEXT, duration_seconds INTEGER, cooldown_seconds INTEGER,
+      enabled BOOLEAN, channels TEXT[]
+    )
+  `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS master.maintenance_windows (
+      id BIGINT PRIMARY KEY, ${recordColumns},
+      database_id BIGINT, reason TEXT, starts_at TEXT, ends_at TEXT
+    )
+  `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS master.audit_logs (
+      id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, ${recordColumns},
+      created_at_text TEXT, actor TEXT, action TEXT, target TEXT, detail TEXT, level TEXT
+    )
+  `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS master.app_settings (
       setting_key TEXT PRIMARY KEY,
       setting_json JSONB NOT NULL,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `);
   await pool.query(`
-    CREATE TABLE IF NOT EXISTS public.app_data_state (
+    CREATE TABLE IF NOT EXISTS master.app_data_state (
       id SMALLINT PRIMARY KEY CHECK (id = 1),
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
@@ -726,28 +840,65 @@ async function initializeApplicationDataTables(pool) {
   `);
 }
 
+async function readPreviousApplicationState(client) {
+  const oldMigration = await client.query(
+    "SELECT 1 FROM public.app_migrations WHERE migration_key = $1",
+    ["normalize_app_state_v1"]
+  );
+  if (oldMigration.rows.length > 0) {
+    const oldTables = {
+      databases:"app_databases",
+      users:"app_users",
+      alerts:"app_alerts",
+      alertRules:"app_alert_rules",
+      maintenanceWindows:"app_maintenance_windows"
+    };
+    const state = {};
+    for (const [collection, table] of Object.entries(oldTables)) {
+      const result = await client.query(
+        `SELECT record_json FROM public.${table} ORDER BY sort_order, id`
+      );
+      state[collection] = result.rows.map(row => row.record_json);
+    }
+    const [auditResult, settingsResult, stateMarker] = await Promise.all([
+      client.query("SELECT record_json FROM public.app_audit_logs ORDER BY id"),
+      client.query("SELECT setting_key, setting_json FROM public.app_settings ORDER BY setting_key"),
+      client.query("SELECT id FROM public.app_data_state WHERE id = 1")
+    ]);
+    state.auditLogs = auditResult.rows.map(row => row.record_json);
+    state.settings = Object.fromEntries(settingsResult.rows.map(row => [row.setting_key, row.setting_json]));
+    if (stateMarker.rows.length > 0 || Object.values(state).some(value => value.length > 0)) return state;
+  }
+  const legacy = await client.query("SELECT state FROM public.app_state WHERE id = 1");
+  return legacy.rows[0]?.state ?? null;
+}
+
 async function migrateLegacyApplicationState(pool) {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
     const migration = await client.query(
       "SELECT 1 FROM public.app_migrations WHERE migration_key = $1",
-      ["normalize_app_state_v1"]
+      ["normalize_app_state_relational_v2"]
     );
     if (migration.rows.length > 0) {
       await client.query("COMMIT");
       return;
     }
 
-    const result = await client.query("SELECT state FROM public.app_state WHERE id = 1");
-    const state = result.rows[0]?.state;
+    const state = await readPreviousApplicationState(client);
     if (state && !isApplicationState(state)) {
       throw new Error("Legacy application state is invalid; normalized data migration was not completed");
     }
     if (state) await replaceApplicationState(client, state);
+    await client.query(`
+      DROP TABLE IF EXISTS public.app_databases, public.app_users, public.app_alerts,
+        public.app_alert_rules, public.app_maintenance_windows, public.app_audit_logs,
+        public.app_settings, public.app_data_state
+    `);
     await client.query(
       "INSERT INTO public.app_migrations (migration_key) VALUES ($1)",
-      ["normalize_app_state_v1"]
+      ["normalize_app_state_relational_v2"]
     );
     await client.query("COMMIT");
   } catch (error) {
@@ -951,9 +1102,14 @@ function createServer(pool, redis = null) {
           sendJson(res, 404, { error:"Topology node not found" });
           return;
         }
-        const stateResult = await pool.query("SELECT state FROM public.app_state WHERE id = 1");
+        const alertResult = await pool.query(
+          `SELECT sort_order, present_fields, extra_json,
+                  ${applicationCollections.alerts.fields.map(([, column]) => column).join(", ")}
+           FROM ${applicationCollections.alerts.table}
+           ORDER BY sort_order, id`
+        );
         const databaseId = node.metadata_json?.targetDatabaseId;
-        const issues = (stateResult.rows[0]?.state?.alerts || []).filter(alert =>
+        const issues = alertResult.rows.map(row => recordFromRow(row, applicationCollections.alerts.fields)).filter(alert =>
           alert.databaseId === databaseId && ["Firing","Acknowledged"].includes(alert.state)
         );
         sendJson(res, 200, { issues, node });

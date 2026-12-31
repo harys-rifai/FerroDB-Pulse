@@ -167,7 +167,7 @@ before(async () => {
             else if (insertTable === "app_settings") applicationData.settings[values[0]] = JSON.parse(values[1]);
             else {
               const collection = Object.keys(applicationData).find(key => `app_${key.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`)}` === insertTable);
-              applicationData[collection].push(JSON.parse(values[1]));
+              applicationData[collection].push(JSON.parse(values[2]));
             }
             return { rows:[], rowCount:1 };
           }
