@@ -95,6 +95,30 @@ struct UserRow {
     is_active: bool,
 }
 
+#[derive(FromRow, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AlertRow {
+    id: i64,
+    rule_id: Option<String>,
+    severity: Option<String>,
+    database_name: Option<String>,
+    database_id: Option<i64>,
+    title: Option<String>,
+    message: Option<String>,
+    occurred_at: Option<String>,
+    metric: Option<String>,
+    value: Option<serde_json::Value>,
+    state: Option<String>,
+    silence_until: Option<String>,
+    ack_by: Option<String>,
+    ack_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SilenceRequest {
+    seconds: i64,
+}
+
 #[derive(FromRow)]
 struct MetricRow {
     sampled_at: DateTime<Utc>,
@@ -161,6 +185,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .connect(&database_url)
         .await?;
     initialize_database(&pool).await?;
+    seed_topology(&pool).await?;
     migrate_user_passwords(&pool).await?;
     seed_admin(&pool).await?;
     sqlx::query(
@@ -195,6 +220,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .route("/api/v1/users", get(users).post(create_user))
         .route("/api/v1/users/{id}", put(update_user).delete(delete_user))
+        .route("/api/v1/alerts", get(alerts))
+        .route("/api/v1/alerts/{id}/acknowledge", post(acknowledge_alert))
+        .route("/api/v1/alerts/{id}/silence", post(silence_alert))
+        .route("/api/v1/topology/views", get(topology_views))
+        .route("/api/v1/topology/views/{slug}", get(topology_view))
         .route("/api/v1/metrics/postgres", get(postgres_metrics))
         .route("/styles.css", get(stylesheet))
         .fallback_service(
@@ -259,6 +289,25 @@ async fn initialize_database(pool: &PgPool) -> Result<(), sqlx::Error> {
     sqlx::query("UPDATE master.users SET is_active = (status IS NULL OR lower(status) = 'active')")
         .execute(pool)
         .await?;
+    Ok(())
+}
+
+async fn seed_topology(pool: &PgPool) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO master.topology_views (slug,name,environment) VALUES ('prod-core','Production Core','prod') ON CONFLICT (slug) DO NOTHING",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "WITH view AS (SELECT id FROM master.topology_views WHERE slug='prod-core'), nodes(node_key,label,node_type,icon_name,pos_x,pos_y) AS (VALUES ('web-clients','Web clients','client','monitor',80.0,160.0),('api-gateway','API gateway','gateway','shield',300.0,160.0),('ferrodb-app','FerroDB Pulse','app','layers',520.0,160.0),('application-db','Application PostgreSQL','db','database',760.0,160.0)) INSERT INTO master.topology_nodes (view_id,node_key,label,node_type,icon_name,pos_x,pos_y,health_status,metadata_json) SELECT view.id,nodes.node_key,nodes.label,nodes.node_type,nodes.icon_name,nodes.pos_x,nodes.pos_y,'online',jsonb_build_object('throughput',0,'latencyMs',0,'targetDatabaseId',NULL) FROM view CROSS JOIN nodes ON CONFLICT (view_id,node_key) DO NOTHING",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "WITH view AS (SELECT id FROM master.topology_views WHERE slug='prod-core') INSERT INTO master.topology_edges (view_id,source_node_id,target_node_id,protocol,direction,status,pulse_enabled) SELECT view.id,source.id,target.id,'https','bidirectional','online',TRUE FROM view JOIN master.topology_nodes source ON source.view_id=view.id JOIN master.topology_nodes target ON target.view_id=view.id WHERE (source.node_key,target.node_key) IN (('web-clients','api-gateway'),('api-gateway','ferrodb-app'),('ferrodb-app','application-db')) ON CONFLICT (view_id,source_node_id,target_node_id,protocol) DO NOTHING",
+    )
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
@@ -643,7 +692,11 @@ async fn delete_database(
 }
 
 fn validate_database_input(request: &DatabaseWriteRequest) -> Result<(), ApiFailure> {
-    if request.config.as_ref().is_some_and(|config| !config.is_object()) {
+    if request
+        .config
+        .as_ref()
+        .is_some_and(|config| !config.is_object())
+    {
         return Err(ApiFailure::bad_request(
             "INVALID_DATABASE",
             "Database configuration must be a JSON object.",
@@ -771,23 +824,31 @@ async fn users(
     if claims.role != "ADMIN" {
         return Err(ApiFailure::forbidden());
     }
+    let rows = sqlx::query_as::<_, UserRow>(
+        "SELECT id, full_name, username, email, role, status, last_login, is_active FROM master.users ORDER BY sort_order, id",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .map_err(ApiFailure::internal)?;
+    Ok(Json(rows.into_iter().map(user_profile).collect()))
+}
 
-    async fn create_user(
-        State(state): State<AppState>,
-        headers: HeaderMap,
-        Json(request): Json<UserWriteRequest>,
-    ) -> Result<(StatusCode, Json<UserProfile>), ApiFailure> {
-        let claims = authenticated_claims(&state, &headers).await?;
-        require_admin(&claims)?;
-        validate_user_input(&request, true)?;
-        let password = request.password.as_deref().unwrap_or_default();
-        let password_hash = hash_password(password).map_err(ApiFailure::internal)?;
-        let sort_order: i32 =
-            sqlx::query_scalar("SELECT COALESCE(MAX(sort_order), -1) + 1 FROM master.users")
-                .fetch_one(&state.pool)
-                .await
-                .map_err(ApiFailure::internal)?;
-        let row = sqlx::query_as::<_, UserRow>(
+async fn create_user(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<UserWriteRequest>,
+) -> Result<(StatusCode, Json<UserProfile>), ApiFailure> {
+    let claims = authenticated_claims(&state, &headers).await?;
+    require_admin(&claims)?;
+    validate_user_input(&request, true)?;
+    let password = request.password.as_deref().unwrap_or_default();
+    let password_hash = hash_password(password).map_err(ApiFailure::internal)?;
+    let sort_order: i32 =
+        sqlx::query_scalar("SELECT COALESCE(MAX(sort_order), -1) + 1 FROM master.users")
+            .fetch_one(&state.pool)
+            .await
+            .map_err(ApiFailure::internal)?;
+    let row = sqlx::query_as::<_, UserRow>(
             "INSERT INTO master.users (sort_order,present_fields,full_name,username,email,password_hash,role,status,is_active) VALUES ($1,ARRAY['name','username','email','role','status'],$2,$3,$4,$5,$6,$7,$8) RETURNING id,full_name,username,email,role,status,last_login,is_active",
         )
         .bind(sort_order)
@@ -801,26 +862,26 @@ async fn users(
         .fetch_one(&state.pool)
         .await
         .map_err(ApiFailure::internal)?;
-        Ok((StatusCode::CREATED, Json(user_profile(row))))
-    }
+    Ok((StatusCode::CREATED, Json(user_profile(row))))
+}
 
-    async fn update_user(
-        State(state): State<AppState>,
-        headers: HeaderMap,
-        Path(id): Path<i64>,
-        Json(request): Json<UserWriteRequest>,
-    ) -> Result<Json<UserProfile>, ApiFailure> {
-        let claims = authenticated_claims(&state, &headers).await?;
-        require_admin(&claims)?;
-        validate_user_input(&request, false)?;
-        let password_hash = request
-            .password
-            .as_deref()
-            .filter(|password| !password.is_empty())
-            .map(hash_password)
-            .transpose()
-            .map_err(ApiFailure::internal)?;
-        let row = sqlx::query_as::<_, UserRow>(
+async fn update_user(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Json(request): Json<UserWriteRequest>,
+) -> Result<Json<UserProfile>, ApiFailure> {
+    let claims = authenticated_claims(&state, &headers).await?;
+    require_admin(&claims)?;
+    validate_user_input(&request, false)?;
+    let password_hash = request
+        .password
+        .as_deref()
+        .filter(|password| !password.is_empty())
+        .map(hash_password)
+        .transpose()
+        .map_err(ApiFailure::internal)?;
+    let row = sqlx::query_as::<_, UserRow>(
             "UPDATE master.users SET full_name=$1, username=$2, email=$3, role=$4, status=$5, is_active=$6, password_hash=COALESCE($7,password_hash), password=CASE WHEN $7 IS NULL THEN password ELSE NULL END WHERE id=$8 RETURNING id,full_name,username,email,role,status,last_login,is_active",
         )
         .bind(request.name.as_deref().map(str::trim).filter(|value| !value.is_empty()))
@@ -835,125 +896,213 @@ async fn users(
         .await
         .map_err(ApiFailure::internal)?
         .ok_or_else(|| ApiFailure::not_found("USER_NOT_FOUND", "User was not found."))?;
-        Ok(Json(user_profile(row)))
-    }
+    Ok(Json(user_profile(row)))
+}
 
-    async fn delete_user(
-        State(state): State<AppState>,
-        headers: HeaderMap,
-        Path(id): Path<i64>,
-    ) -> Result<StatusCode, ApiFailure> {
-        let claims = authenticated_claims(&state, &headers).await?;
-        require_admin(&claims)?;
-        if claims.sub == id {
-            return Err(ApiFailure::bad_request(
-                "CANNOT_DELETE_SELF",
-                "You cannot delete your own account.",
-            ));
-        }
-        let mut transaction = state.pool.begin().await.map_err(ApiFailure::internal)?;
-        let role: Option<String> =
-            sqlx::query_scalar("SELECT role FROM master.users WHERE id=$1 FOR UPDATE")
-                .bind(id)
-                .fetch_optional(&mut *transaction)
-                .await
-                .map_err(ApiFailure::internal)?;
-        let Some(role) = role else {
-            return Err(ApiFailure::not_found(
-                "USER_NOT_FOUND",
-                "User was not found.",
-            ));
-        };
-        if role.eq_ignore_ascii_case("ADMIN") {
-            let active_admins: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM master.users WHERE role='ADMIN' AND is_active=TRUE",
-            )
+async fn delete_user(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiFailure> {
+    let claims = authenticated_claims(&state, &headers).await?;
+    require_admin(&claims)?;
+    if claims.sub == id {
+        return Err(ApiFailure::bad_request(
+            "CANNOT_DELETE_SELF",
+            "You cannot delete your own account.",
+        ));
+    }
+    let mut transaction = state.pool.begin().await.map_err(ApiFailure::internal)?;
+    let role: Option<String> =
+        sqlx::query_scalar("SELECT role FROM master.users WHERE id=$1 FOR UPDATE")
+            .bind(id)
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(ApiFailure::internal)?;
+    let Some(role) = role else {
+        return Err(ApiFailure::not_found(
+            "USER_NOT_FOUND",
+            "User was not found.",
+        ));
+    };
+    if role.eq_ignore_ascii_case("ADMIN") {
+        let active_admins: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM master.users WHERE role='ADMIN' AND is_active=TRUE",
+        )
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(ApiFailure::internal)?;
+        let is_active: bool = sqlx::query_scalar("SELECT is_active FROM master.users WHERE id=$1")
+            .bind(id)
             .fetch_one(&mut *transaction)
             .await
             .map_err(ApiFailure::internal)?;
-            let is_active: bool =
-                sqlx::query_scalar("SELECT is_active FROM master.users WHERE id=$1")
-                    .bind(id)
-                    .fetch_one(&mut *transaction)
-                    .await
-                    .map_err(ApiFailure::internal)?;
-            if is_active && active_admins <= 1 {
-                return Err(ApiFailure::bad_request(
-                    "LAST_ADMIN",
-                    "At least one active administrator must remain.",
-                ));
-            }
-        }
-        sqlx::query("DELETE FROM master.users WHERE id=$1")
-            .bind(id)
-            .execute(&mut *transaction)
-            .await
-            .map_err(ApiFailure::internal)?;
-        transaction.commit().await.map_err(ApiFailure::internal)?;
-        Ok(StatusCode::NO_CONTENT)
-    }
-
-    fn validate_user_input(
-        request: &UserWriteRequest,
-        require_password: bool,
-    ) -> Result<(), ApiFailure> {
-        let username = request.username.trim();
-        if username.len() < 2
-            || username.len() > 64
-            || !username
-                .chars()
-                .all(|character| character.is_ascii_alphanumeric() || "._-".contains(character))
-        {
+        if is_active && active_admins <= 1 {
             return Err(ApiFailure::bad_request(
+                "LAST_ADMIN",
+                "At least one active administrator must remain.",
+            ));
+        }
+    }
+    sqlx::query("DELETE FROM master.users WHERE id=$1")
+        .bind(id)
+        .execute(&mut *transaction)
+        .await
+        .map_err(ApiFailure::internal)?;
+    transaction.commit().await.map_err(ApiFailure::internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn validate_user_input(
+    request: &UserWriteRequest,
+    require_password: bool,
+) -> Result<(), ApiFailure> {
+    let username = request.username.trim();
+    if username.len() < 2
+        || username.len() > 64
+        || !username
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || "._-".contains(character))
+    {
+        return Err(ApiFailure::bad_request(
                 "INVALID_USER",
                 "Username must be 2–64 characters and contain only letters, numbers, dots, underscores, or hyphens.",
             ));
-        }
-        if !["ADMIN", "DBA", "VIEWER"].contains(&request.role.trim().to_ascii_uppercase().as_str())
-        {
-            return Err(ApiFailure::bad_request(
-                "INVALID_USER",
-                "Unsupported user role.",
-            ));
-        }
-        if !["ACTIVE", "INACTIVE"].contains(&request.status.trim().to_ascii_uppercase().as_str()) {
-            return Err(ApiFailure::bad_request(
-                "INVALID_USER",
-                "User status must be Active or Inactive.",
-            ));
-        }
-        let password = request.password.as_deref().unwrap_or_default();
-        if (require_password || !password.is_empty()) && password.len() < 4 {
-            return Err(ApiFailure::bad_request(
-                "INVALID_PASSWORD",
-                "Password must contain at least four characters.",
-            ));
-        }
+    }
+    if !["ADMIN", "DBA", "VIEWER"].contains(&request.role.trim().to_ascii_uppercase().as_str()) {
+        return Err(ApiFailure::bad_request(
+            "INVALID_USER",
+            "Unsupported user role.",
+        ));
+    }
+    if !["ACTIVE", "INACTIVE"].contains(&request.status.trim().to_ascii_uppercase().as_str()) {
+        return Err(ApiFailure::bad_request(
+            "INVALID_USER",
+            "User status must be Active or Inactive.",
+        ));
+    }
+    let password = request.password.as_deref().unwrap_or_default();
+    if (require_password || !password.is_empty()) && password.len() < 4 {
+        return Err(ApiFailure::bad_request(
+            "INVALID_PASSWORD",
+            "Password must contain at least four characters.",
+        ));
+    }
+    Ok(())
+}
+
+fn normalize_user_status(status: &str) -> &'static str {
+    if status.eq_ignore_ascii_case("active") {
+        "Active"
+    } else {
+        "Inactive"
+    }
+}
+
+fn require_admin(claims: &Claims) -> Result<(), ApiFailure> {
+    if claims.role.eq_ignore_ascii_case("ADMIN") {
         Ok(())
+    } else {
+        Err(ApiFailure::forbidden())
     }
+}
 
-    fn normalize_user_status(status: &str) -> &'static str {
-        if status.eq_ignore_ascii_case("active") {
-            "Active"
-        } else {
-            "Inactive"
-        }
-    }
-
-    fn require_admin(claims: &Claims) -> Result<(), ApiFailure> {
-        if claims.role.eq_ignore_ascii_case("ADMIN") {
-            Ok(())
-        } else {
-            Err(ApiFailure::forbidden())
-        }
-    }
-    let rows = sqlx::query_as::<_, UserRow>(
-        "SELECT id, full_name, username, email, role, status, last_login, is_active FROM master.users ORDER BY sort_order, id",
+async fn alerts(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<AlertRow>>, ApiFailure> {
+    authenticated_claims(&state, &headers).await?;
+    let rows = sqlx::query_as::<_, AlertRow>(
+        "SELECT id,rule_id,severity,database_name,database_id,title,message,occurred_at,metric,value,state,silence_until,ack_by,ack_at FROM master.alerts ORDER BY id DESC LIMIT 500",
     )
     .fetch_all(&state.pool)
     .await
     .map_err(ApiFailure::internal)?;
-    Ok(Json(rows.into_iter().map(user_profile).collect()))
+    Ok(Json(rows))
+}
+
+async fn acknowledge_alert(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiFailure> {
+    let claims = authenticated_claims(&state, &headers).await?;
+    let result = sqlx::query(
+        "UPDATE master.alerts SET state='Acknowledged',ack_by=$1,ack_at=to_char(NOW(),'YYYY-MM-DD HH24:MI:SS') WHERE id=$2 AND lower(COALESCE(state,'')) NOT IN ('resolved','silenced')",
+    )
+    .bind(&claims.username)
+    .bind(id)
+    .execute(&state.pool)
+    .await
+    .map_err(ApiFailure::internal)?;
+    if result.rows_affected() == 0 {
+        return Err(ApiFailure::not_found(
+            "ALERT_NOT_FOUND",
+            "Active alert was not found.",
+        ));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn silence_alert(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Json(request): Json<SilenceRequest>,
+) -> Result<StatusCode, ApiFailure> {
+    authenticated_claims(&state, &headers).await?;
+    if ![900, 3600, 86_400].contains(&request.seconds) {
+        return Err(ApiFailure::bad_request(
+            "INVALID_SILENCE",
+            "Silence duration must be 15 minutes, 1 hour, or 24 hours.",
+        ));
+    }
+    let result = sqlx::query(
+        "UPDATE master.alerts SET silence_until=to_char(NOW() + ($1 * INTERVAL '1 second'),'YYYY-MM-DD HH24:MI:SS') WHERE id=$2 AND lower(COALESCE(state,'')) NOT IN ('resolved','silenced')",
+    )
+    .bind(request.seconds)
+    .bind(id)
+    .execute(&state.pool)
+    .await
+    .map_err(ApiFailure::internal)?;
+    if result.rows_affected() == 0 {
+        return Err(ApiFailure::not_found(
+            "ALERT_NOT_FOUND",
+            "Active alert was not found.",
+        ));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn topology_views(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, ApiFailure> {
+    authenticated_claims(&state, &headers).await?;
+    let views = sqlx::query_scalar::<_, serde_json::Value>(
+        "SELECT COALESCE(jsonb_agg(jsonb_build_object('slug',slug,'name',name,'environment',environment) ORDER BY name,slug),'[]'::jsonb) FROM master.topology_views",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .map_err(ApiFailure::internal)?;
+    Ok(Json(json!({"views":views})))
+}
+
+async fn topology_view(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(slug): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiFailure> {
+    authenticated_claims(&state, &headers).await?;
+    let view = sqlx::query_scalar::<_, serde_json::Value>(
+        "SELECT jsonb_build_object('id',v.id::text,'slug',v.slug,'name',v.name,'environment',v.environment,'viewport',jsonb_build_object('x',v.viewport_x,'y',v.viewport_y,'zoom',v.viewport_zoom),'nodes',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',n.id::text,'node_key',n.node_key,'label',n.label,'node_type',n.node_type,'engine',n.engine,'icon_name',n.icon_name,'pos_x',n.pos_x,'pos_y',n.pos_y,'is_pinned',n.is_pinned,'health_status',n.health_status,'open_issues_cnt',n.open_issues_cnt,'last_seen_at',n.last_seen_at,'metadata_json',n.metadata_json,'targetDatabaseId',n.metadata_json->'targetDatabaseId','updated_at',n.updated_at) ORDER BY n.pos_x,n.pos_y,n.node_key) FROM master.topology_nodes n WHERE n.view_id=v.id),'[]'::jsonb),'edges',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',e.id::text,'source_node_id',e.source_node_id::text,'target_node_id',e.target_node_id::text,'protocol',e.protocol,'direction',e.direction,'status',e.status,'latency_ms',e.latency_ms,'rps_or_tps',e.rps_or_tps,'rx_bps',e.rx_bps,'tx_bps',e.tx_bps,'error_rate_pct',e.error_rate_pct,'pulse_enabled',e.pulse_enabled,'updated_at',e.updated_at) ORDER BY e.id) FROM master.topology_edges e WHERE e.view_id=v.id),'[]'::jsonb)) FROM master.topology_views v WHERE v.slug=$1",
+    )
+    .bind(slug)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(ApiFailure::internal)?
+    .ok_or_else(|| ApiFailure::not_found("TOPOLOGY_NOT_FOUND", "Topology view was not found."))?;
+    Ok(Json(json!({"view":view})))
 }
 
 async fn postgres_metrics(

@@ -1410,19 +1410,26 @@ function openProfileModal() {
 function openDetail(id) {
   const db = databases.find(item => item.id === id);
   if (!db) return;
+  const live = liveDatabaseMetrics.get(db.id);
+  const status = live?.status || "CHECKING";
+  const connections = live?.connections === null || live?.connections === undefined
+    ? "—" : Number(live.connections).toLocaleString();
+  const tps = live?.tps === null || live?.tps === undefined
+    ? "—" : Number(live.tps).toLocaleString(undefined, { maximumFractionDigits:2 });
+  const lastCheck = live?.checkedAt ? new Date(live.checkedAt).toLocaleString() : "Not checked yet";
   modal.innerHTML = `
     <div class="modal-header"><div>${dbIcons[db.type] || dbIcons.MYSQL}<h2>${db.name}</h2></div><button class="modal-close">×</button></div>
     <div class="detail-grid">
-      <div class="detail-stat"><span>CPU usage</span><strong>${db.status === "DOWN" ? "0" : "38"}%</strong></div>
-      <div class="detail-stat"><span>Memory</span><strong>${db.status === "DOWN" ? "0" : "62"}%</strong></div>
-      <div class="detail-stat"><span>Disk usage</span><strong>${db.status === "DOWN" ? "0" : "71"}%</strong></div>
-      <div class="detail-stat"><span>Active conns</span><strong>${db.connections}</strong></div>
-      <div class="detail-stat"><span>Slow queries</span><strong>${db.status === "DOWN" ? "0" : "12"}</strong></div>
-      <div class="detail-stat"><span>Locking</span><strong>${db.status === "DOWN" ? "0" : "2"}</strong></div>
-      <div class="detail-stat"><span>QPS</span><strong>${db.tps}</strong></div>
-      <div class="detail-stat"><span>Last seen</span><strong class="last-seen">${db.status === "DOWN" ? "Unavailable" : "Just now"}</strong></div>
+      <div class="detail-stat"><span>Target status</span><strong>${status}</strong></div>
+      <div class="detail-stat"><span>Active connections</span><strong>${connections}</strong></div>
+      <div class="detail-stat"><span>Transactions / operations per second</span><strong>${tps}</strong></div>
+      <div class="detail-stat"><span>Last check</span><strong class="last-seen">${lastCheck}</strong></div>
+      <div class="detail-stat"><span>CPU usage</span><strong>Not collected</strong></div>
+      <div class="detail-stat"><span>Memory / disk</span><strong>Not collected</strong></div>
+      <div class="detail-stat"><span>Slow queries / locks</span><strong>Not collected</strong></div>
+      <div class="detail-stat"><span>Probe error</span><strong>${escapeTopologyText(live?.error || "—")}</strong></div>
     </div>
-    <div class="detail-chart"><svg viewBox="0 0 500 130" preserveAspectRatio="none"><defs><linearGradient id="chartFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#55a282" stop-opacity=".25"/><stop offset="1" stop-color="#55a282" stop-opacity="0"/></linearGradient></defs><path d="M0 102 C35 94,55 98,82 82 S135 88,160 65 S210 74,238 52 S285 58,310 39 S365 48,390 28 S445 36,500 18 L500 130 L0 130Z" fill="url(#chartFill)"/><path d="M0 102 C35 94,55 98,82 82 S135 88,160 65 S210 74,238 52 S285 58,310 39 S365 48,390 28 S445 36,500 18" fill="none" stroke="#43866a" stroke-width="2"/></svg></div>
+    <div class="detail-chart"><div class="metric-chart-empty">Per-target historical charts are not available yet.</div></div>
     <div class="modal-footer"><button class="cancel">Edit database</button><button class="save">Open more detail →</button></div>`;
   backdrop.classList.remove("hidden");
   modal.querySelector(".modal-close").addEventListener("click", closeModal);
@@ -1463,25 +1470,12 @@ function renderDetailPage(db, navigate = true) {
       <article class="detail-chart-card"><div class="chart-card-heading"><div><strong>CPU & memory</strong><small>FerroDB host resource utilization</small></div><span class="live-label"><i></i>Live</span></div><div id="hostMetricChart" class="detail-chart-content"><span class="metric-chart-empty">Waiting for live host metrics…</span></div></article>
       <article class="detail-chart-card"><div class="chart-card-heading"><div><strong>Transactions & queries</strong><small>App PostgreSQL throughput · transactions/s and rows/s</small></div><span class="live-label"><i></i>Live</span></div><div id="databaseMetricChart" class="detail-chart-content"><span class="metric-chart-empty">Waiting for PostgreSQL metrics…</span></div></article>
     </section>
-    ${db.type === "ORACLE" ? `<section class="oracle-observability">
-      <article class="database-panel"><div class="panel-toolbar"><strong>Oracle instance health</strong><span class="status ${db.status.toLowerCase()}">${db.status}</span></div><div class="oracle-health-grid">
-        <div><small>Version</small><strong>19c Enterprise</strong></div><div><small>Database role</small><strong>PRIMARY</strong></div><div><small>Uptime</small><strong>24d 08h</strong></div>
-        <div><small>Active / inactive sessions</small><strong>85 / 42</strong></div><div><small>SGA allocated</small><strong>6.2 GB</strong></div><div><small>PGA in use</small><strong>1.4 GB</strong></div>
-        <div><small>Buffer cache hit</small><strong>98.7%</strong></div><div><small>Data Guard transport lag</small><strong>0 sec</strong></div><div><small>Data Guard apply lag</small><strong>0 sec</strong></div>
-      </div></article>
-      <article class="database-panel"><div class="panel-toolbar"><strong>Tablespace & recovery area</strong><span class="trend warning">Monitor capacity</span></div><div class="table-wrap"><table><thead><tr><th>Storage</th><th>Used</th><th>Capacity</th><th>Utilization</th></tr></thead><tbody>
-        <tr><td>USERS</td><td>42 GB</td><td>80 GB</td><td><span class="status up">52%</span></td></tr><tr><td>TEMP</td><td>18 GB</td><td>24 GB</td><td><span class="status degraded">75%</span></td></tr><tr><td>FRA</td><td>310 GB</td><td>500 GB</td><td><span class="status up">62%</span></td></tr>
-      </tbody></table></div></article>
-      <article class="database-panel oracle-waits"><div class="panel-toolbar"><strong>Top wait events</strong><small>Recent instance waits</small></div><div class="table-wrap"><table><thead><tr><th>Wait event</th><th>Waits</th><th>Total time</th></tr></thead><tbody><tr><td>db file sequential read</td><td>1,284</td><td>18.2 sec</td></tr><tr><td>log file sync</td><td>382</td><td>4.7 sec</td></tr><tr><td>enq: TX - row lock contention</td><td>12</td><td>1.3 sec</td></tr></tbody></table></div></article>
-    </section>` : ""}
     <section class="detail-lists">
       <article class="database-panel"><div class="panel-toolbar"><strong>Slow queries</strong><button class="filter-button">View all</button></div><div class="table-wrap"><table><thead><tr><th>Query digest</th><th>Duration</th><th>Client</th></tr></thead><tbody>
-        <tr><td><code>SELECT * FROM payments WHERE...</code></td><td>2,840 ms</td><td>10.0.8.42</td></tr>
-        <tr><td><code>UPDATE inventory SET stock...</code></td><td>1,920 ms</td><td>10.0.8.15</td></tr>
-        <tr><td><code>SELECT COUNT(*) FROM sessions...</code></td><td>1,480 ms</td><td>10.0.8.71</td></tr>
+        <tr><td colspan="3">Per-target slow-query collection is not available yet.</td></tr>
       </tbody></table></div></article>
       <article class="database-panel"><div class="panel-toolbar"><strong>Locking sessions</strong><button class="filter-button">View all</button></div><div class="table-wrap"><table><thead><tr><th>Blocked PID</th><th>Blocking PID</th><th>Wait</th></tr></thead><tbody>
-        <tr><td>8412</td><td>7291</td><td>4.8 sec</td></tr><tr><td>8550</td><td>7291</td><td>2.1 sec</td></tr><tr><td>—</td><td>—</td><td>No active locks</td></tr>
+        <tr><td colspan="3">Per-target locking snapshots are not available yet.</td></tr>
       </tbody></table></div></article>
     </section>`;
   const rangeQuery = new URLSearchParams(window.location.search);
@@ -1652,8 +1646,8 @@ function openDatabaseForm(db = null) {
     const ports = { POSTGRES:5432, SQLSERVER:1433, REDIS:6379, MONGODB:27017, ORACLE:1521, MYSQL:3306 };
     modal.querySelector("#formPort").value = db && db.type === selected ? db.port : ports[selected];
     let fields = "";
+    const config = db?.type === selected ? db.config || {} : {};
     if (selected === "ORACLE") {
-      const config = db?.type === selected ? db.config || {} : {};
       fields = `<div class="form-grid oracle-form-grid">
         <div class="form-field"><label>Deployment</label><select id="oracleDeployment"><option value="on_premise" ${config.deployment === "on_premise" ? "selected" : ""}>Self-hosted / On-premise</option><option value="oci" ${config.deployment === "oci" ? "selected" : ""}>Oracle Cloud / OCI</option><option value="rds" ${config.deployment === "rds" ? "selected" : ""}>Amazon RDS</option></select></div>
         <div class="form-field"><label>Identifier type</label><select id="oracleIdentifier"><option value="service_name" ${config.identifier !== "sid" ? "selected" : ""}>Service name</option><option value="sid" ${config.identifier === "sid" ? "selected" : ""}>SID (legacy)</option></select></div>

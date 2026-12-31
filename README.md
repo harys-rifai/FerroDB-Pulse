@@ -26,6 +26,10 @@ ferrodb-pulse/
 
 Create `.env` from `.env.example`, then set `DATABASE_URL` and any non-default Redis/server settings. The script generates `JWT_SECRET` and `CREDENTIAL_ENCRYPTION_KEY` locally when absent. `.env` is ignored by Git.
 
+The Node.js monitoring runtime (`npm start`) polls active targets every `POLL_INTERVAL_SECONDS` (10 seconds by default). Target usernames and passwords are stored separately in `master.database_credentials`; passwords are encrypted with AES-256-GCM using `CREDENTIAL_ENCRYPTION_KEY` and are never included in application-state responses. Configure credentials from each database's Edit form. The latest sample and any connection error are stored in `resource.database_monitoring_status` and exposed by `GET /api/v1/databases/live`. A target without required credentials is shown as degraded; failed connections are shown as down. The Refresh button performs an immediate probe.
+
+The collector uses read-only engine status queries for PostgreSQL, Redis, MySQL/MariaDB, MongoDB, SQL Server, and Oracle. The local FerroDB PostgreSQL target can reuse `DATABASE_URL` when its host, port, and database match. Back up `CREDENTIAL_ENCRYPTION_KEY`: stored target passwords cannot be decrypted if the key is lost or changed.
+
 ## Run
 
 ```sh

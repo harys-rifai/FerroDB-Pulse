@@ -3,7 +3,7 @@ use std::fmt::Write;
 use dioxus::prelude::*;
 use ferrodb_shared::{
     DatabaseInventory, DatabaseWriteRequest, ErrorResponse, LoginRequest, LoginResponse,
-    MetricPoint, UserProfile,
+    MetricPoint, UserProfile, UserWriteRequest,
 };
 use gloo_net::http::{Request, Response};
 use gloo_timers::future::TimeoutFuture;
@@ -182,6 +182,15 @@ fn App() -> Element {
     let mut database_username_input = use_signal(String::new);
     let mut database_password_input = use_signal(String::new);
     let mut database_config_input = use_signal(|| "{}".to_string());
+    let mut user_form_open = use_signal(|| false);
+    let mut editing_user = use_signal(|| None::<UserProfile>);
+    let mut user_form_error = use_signal(String::new);
+    let mut user_name_input = use_signal(String::new);
+    let mut username_input = use_signal(String::new);
+    let mut user_email_input = use_signal(String::new);
+    let mut user_role_input = use_signal(|| "VIEWER".to_string());
+    let mut user_status_input = use_signal(|| "Active".to_string());
+    let mut user_password_input = use_signal(String::new);
 
     use_effect(move || {
         let Some(access_token) = token() else {
@@ -628,6 +637,28 @@ fn App() -> Element {
                                                     database_form_open.set(true);
                                                 }
                                             }, "Edit database" }
+                                            button { class: "table-action danger", onclick: move |_| {
+                                                let confirmed = browser_window()
+                                                    .and_then(|window| window.confirm_with_message("Delete this database target and its saved credentials?").ok())
+                                                    .unwrap_or(false);
+                                                if !confirmed { return; }
+                                                let Some(database) = selected_database() else { return; };
+                                                let Some(access_token) = token() else { return; };
+                                                spawn(async move {
+                                                    match delete_request(&format!("/api/v1/databases/{}", database.id), &access_token).await {
+                                                        Ok(()) => {
+                                                            selected_database.set(None);
+                                                            page.set(Page::Databases);
+                                                            push_path("/databases");
+                                                            match get_json::<Vec<DatabaseInventory>>("/api/v1/databases", &access_token).await {
+                                                                Ok(items) => databases.set(items),
+                                                                Err(error) => page_error.set(error),
+                                                            }
+                                                        }
+                                                        Err(error) => page_error.set(error),
+                                                    }
+                                                });
+                                            }, "Delete" }
                                         }
                                         button { class: "secondary-button", onclick: move |_| {
                                             page.set(Page::Databases);
@@ -676,20 +707,46 @@ fn App() -> Element {
                     },
                     Page::Users => rsx! {
                         div { class: "page-view",
-                            div { class: "page-heading", div { h1 { "User management" } p { "Account roles and access" } } }
+                            div { class: "page-heading",
+                                div { h1 { "User management" } p { "Account roles and access" } }
+                                if is_admin {
+                                    button { class: "primary-button", onclick: move |_| {
+                                        editing_user.set(None);
+                                        user_name_input.set(String::new());
+                                        username_input.set(String::new());
+                                        user_email_input.set(String::new());
+                                        user_role_input.set("VIEWER".to_string());
+                                        user_status_input.set("Active".to_string());
+                                        user_password_input.set(String::new());
+                                        user_form_error.set(String::new());
+                                        user_form_open.set(true);
+                                    }, span { "+" } "Add user" }
+                                }
+                            }
                             if is_admin {
                                 section { class: "database-panel",
                                     div { class: "table-wrap",
                                         table {
-                                            thead { tr { th { "Name" } th { "Username" } th { "Email" } th { "Role" } th { "Status" } th { "Last login" } } }
-                                            tbody { for item in users().iter() {
+                                            thead { tr { th { "Name" } th { "Username" } th { "Email" } th { "Role" } th { "Status" } th { "Last login" } th { "Actions" } } }
+                                            tbody { for item in users().iter().cloned() {
                                                 tr {
                                                     td { "{item.name.as_deref().unwrap_or(\"—\")}" }
                                                     td { "{item.username}" }
                                                     td { "{item.email.as_deref().unwrap_or(\"—\")}" }
-                                                    td { span { class: "role-badge admin", "{item.role}" } }
+                                                    td { span { class: if item.role == "ADMIN" { "role-badge admin" } else if item.role == "DBA" { "role-badge dba" } else { "role-badge viewer" }, "{item.role}" } }
                                                     td { "{item.status}" }
                                                     td { "{item.last_login.as_deref().unwrap_or(\"Never\")}" }
+                                                    td { button { class: "table-action", onclick: move |_| {
+                                                        editing_user.set(Some(item.clone()));
+                                                        user_name_input.set(item.name.clone().unwrap_or_default());
+                                                        username_input.set(item.username.clone());
+                                                        user_email_input.set(item.email.clone().unwrap_or_default());
+                                                        user_role_input.set(item.role.clone());
+                                                        user_status_input.set(item.status.clone());
+                                                        user_password_input.set(String::new());
+                                                        user_form_error.set(String::new());
+                                                        user_form_open.set(true);
+                                                    }, "Edit" } }
                                                 }
                                             } }
                                         }
@@ -728,6 +785,227 @@ fn App() -> Element {
                             }
                         }
                     },
+                }
+                if database_form_open() {
+                    div { class: "modal-backdrop",
+                        section { class: "modal",
+                            header { class: "modal-header",
+                                h2 { if editing_database().is_some() { "Edit database" } else { "Add database" } }
+                                button { class: "modal-close", r#type: "button", onclick: move |_| database_form_open.set(false), "×" }
+                            }
+                            form {
+                                onsubmit: move |event| {
+                                    event.prevent_default();
+                                    let port = match database_port_input().parse::<i32>() {
+                                        Ok(port) if (1..=65535).contains(&port) => port,
+                                        _ => {
+                                            database_form_error.set("Port must be a number between 1 and 65535.".into());
+                                            return;
+                                        }
+                                    };
+                                    let config = match serde_json::from_str::<serde_json::Value>(&database_config_input()) {
+                                        Ok(config) if config.is_object() => config,
+                                        _ => {
+                                            database_form_error.set("Engine configuration must be a valid JSON object.".into());
+                                            return;
+                                        }
+                                    };
+                                    let request = DatabaseWriteRequest {
+                                        name: database_name_input().trim().to_string(),
+                                        db_name: Some(database_name_in_db_input()),
+                                        host: database_host_input().trim().to_string(),
+                                        port,
+                                        db_type: database_type_input(),
+                                        is_saas: Some(editing_database().and_then(|item| item.is_saas).unwrap_or(false)),
+                                        is_active: Some(editing_database().and_then(|item| item.is_active).unwrap_or(true)),
+                                        config: Some(config),
+                                        username: Some(database_username_input()).filter(|value| !value.trim().is_empty()),
+                                        password: Some(database_password_input()).filter(|value| !value.is_empty()),
+                                    };
+                                    let id = editing_database().map(|item| item.id);
+                                    let Some(access_token) = token() else {
+                                        database_form_error.set("Your session expired. Sign in again.".into());
+                                        return;
+                                    };
+                                    database_form_error.set(String::new());
+                                    spawn(async move {
+                                        let result = if let Some(id) = id {
+                                            put_json::<_, DatabaseInventory>(
+                                                &format!("/api/v1/databases/{id}"),
+                                                &access_token,
+                                                &request,
+                                            ).await
+                                        } else {
+                                            post_json::<_, DatabaseInventory>(
+                                                "/api/v1/databases",
+                                                &request,
+                                            ).await
+                                        };
+                                        match result {
+                                            Ok(_) => {
+                                                database_form_open.set(false);
+                                                match get_json::<Vec<DatabaseInventory>>("/api/v1/databases", &access_token).await {
+                                                    Ok(items) => databases.set(items),
+                                                    Err(error) => page_error.set(error),
+                                                }
+                                            }
+                                            Err(error) => database_form_error.set(error),
+                                        }
+                                    });
+                                },
+                                div { class: "form-body",
+                                    label { class: "form-field", "Display name",
+                                        input { required: true, maxlength: "120", value: "{database_name_input}", oninput: move |event| database_name_input.set(event.value()) }
+                                    }
+                                    label { class: "form-field", "Database name / service",
+                                        input { value: "{database_name_in_db_input}", oninput: move |event| database_name_in_db_input.set(event.value()) }
+                                    }
+                                    label { class: "form-field", "Engine",
+                                        select { value: "{database_type_input}", onchange: move |event| database_type_input.set(event.value()),
+                                            option { value: "POSTGRESQL", "PostgreSQL" }
+                                            option { value: "MYSQL", "MySQL" }
+                                            option { value: "MARIADB", "MariaDB" }
+                                            option { value: "ORACLE", "Oracle" }
+                                            option { value: "SQLSERVER", "SQL Server" }
+                                            option { value: "MONGODB", "MongoDB" }
+                                            option { value: "REDIS", "Redis" }
+                                        }
+                                    }
+                                    label { class: "form-field", "Host",
+                                        input { required: true, maxlength: "255", value: "{database_host_input}", oninput: move |event| database_host_input.set(event.value()) }
+                                    }
+                                    label { class: "form-field", "Port",
+                                        input { required: true, r#type: "number", min: "1", max: "65535", value: "{database_port_input}", oninput: move |event| database_port_input.set(event.value()) }
+                                    }
+                                    label { class: "form-field", "Username",
+                                        input { autocomplete: "off", value: "{database_username_input}", oninput: move |event| database_username_input.set(event.value()) }
+                                    }
+                                    label { class: "form-field", "Password",
+                                        input { r#type: "password", autocomplete: "new-password", placeholder: "Blank keeps saved credentials", value: "{database_password_input}", oninput: move |event| database_password_input.set(event.value()) }
+                                    }
+                                    label { class: "form-field full", "Engine configuration (JSON)",
+                                        textarea { value: "{database_config_input}", rows: "4", oninput: move |event| database_config_input.set(event.value()) }
+                                    }
+                                }
+                                if !database_form_error().is_empty() {
+                                    p { class: "page-error", role: "alert", "{database_form_error}" }
+                                }
+                                footer { class: "modal-footer",
+                                    button { class: "cancel", r#type: "button", onclick: move |_| database_form_open.set(false), "Cancel" }
+                                    button { class: "save", r#type: "submit", "Save database" }
+                                }
+                            }
+                        }
+                        if user_form_open() {
+                            div { class: "modal-backdrop",
+                                section { class: "modal",
+                                    header { class: "modal-header",
+                                        h2 { if editing_user().is_some() { "Edit user" } else { "Add user" } }
+                                        button { class: "modal-close", r#type: "button", onclick: move |_| user_form_open.set(false), "×" }
+                                    }
+                                    form {
+                                        onsubmit: move |event| {
+                                            event.prevent_default();
+                                            let request = UserWriteRequest {
+                                                name: Some(user_name_input()).filter(|value| !value.trim().is_empty()),
+                                                username: username_input().trim().to_string(),
+                                                email: Some(user_email_input()).filter(|value| !value.trim().is_empty()),
+                                                role: user_role_input(),
+                                                status: user_status_input(),
+                                                password: Some(user_password_input()).filter(|value| !value.is_empty()),
+                                            };
+                                            let id = editing_user().map(|item| item.id);
+                                            let Some(access_token) = token() else {
+                                                user_form_error.set("Your session expired. Sign in again.".into());
+                                                return;
+                                            };
+                                            user_form_error.set(String::new());
+                                            spawn(async move {
+                                                let result = if let Some(id) = id {
+                                                    put_json::<_, UserProfile>(
+                                                        &format!("/api/v1/users/{id}"),
+                                                        &access_token,
+                                                        &request,
+                                                    ).await
+                                                } else {
+                                                    post_json::<_, UserProfile>(
+                                                        "/api/v1/users",
+                                                        &request,
+                                                    ).await
+                                                };
+                                                match result {
+                                                    Ok(_) => {
+                                                        user_form_open.set(false);
+                                                        match get_json::<Vec<UserProfile>>("/api/v1/users", &access_token).await {
+                                                            Ok(items) => users.set(items),
+                                                            Err(error) => page_error.set(error),
+                                                        }
+                                                    }
+                                                    Err(error) => user_form_error.set(error),
+                                                }
+                                            });
+                                        },
+                                        div { class: "form-body",
+                                            label { class: "form-field", "Full name",
+                                                input { value: "{user_name_input}", oninput: move |event| user_name_input.set(event.value()) }
+                                            }
+                                            label { class: "form-field", "Username",
+                                                input { required: true, minlength: "2", maxlength: "64", autocomplete: "username", value: "{username_input}", oninput: move |event| username_input.set(event.value()) }
+                                            }
+                                            label { class: "form-field", "Email",
+                                                input { r#type: "email", value: "{user_email_input}", oninput: move |event| user_email_input.set(event.value()) }
+                                            }
+                                            label { class: "form-field", "Role",
+                                                select { value: "{user_role_input}", onchange: move |event| user_role_input.set(event.value()),
+                                                    option { value: "VIEWER", "Viewer" }
+                                                    option { value: "DBA", "Database administrator" }
+                                                    option { value: "ADMIN", "Administrator" }
+                                                }
+                                            }
+                                            label { class: "form-field", "Status",
+                                                select { value: "{user_status_input}", onchange: move |event| user_status_input.set(event.value()),
+                                                    option { value: "Active", "Active" }
+                                                    option { value: "Inactive", "Inactive" }
+                                                }
+                                            }
+                                            label { class: "form-field", "Password",
+                                                input { r#type: "password", minlength: "4", required: editing_user().is_none(), autocomplete: "new-password", placeholder: if editing_user().is_some() { "Leave blank to keep current" } else { "At least four characters" }, value: "{user_password_input}", oninput: move |event| user_password_input.set(event.value()) }
+                                            }
+                                        }
+                                        if !user_form_error().is_empty() {
+                                            p { class: "page-error", role: "alert", "{user_form_error}" }
+                                        }
+                                        footer { class: "modal-footer",
+                                            if let Some(edit_user) = editing_user() {
+                                                button { class: "cancel", r#type: "button", onclick: move |_| {
+                                                    let confirmed = browser_window()
+                                                        .and_then(|window| window.confirm_with_message("Delete this user account?").ok())
+                                                        .unwrap_or(false);
+                                                    if !confirmed { return; }
+                                                    let Some(access_token) = token() else { return; };
+                                                    let id = edit_user.id;
+                                                    spawn(async move {
+                                                        match delete_request(&format!("/api/v1/users/{id}"), &access_token).await {
+                                                            Ok(()) => {
+                                                                user_form_open.set(false);
+                                                                match get_json::<Vec<UserProfile>>("/api/v1/users", &access_token).await {
+                                                                    Ok(items) => users.set(items),
+                                                                    Err(error) => page_error.set(error),
+                                                                }
+                                                            }
+                                                            Err(error) => user_form_error.set(error),
+                                                        }
+                                                    });
+                                                }, "Delete" }
+                                            }
+                                            button { class: "cancel", r#type: "button", onclick: move |_| user_form_open.set(false), "Cancel" }
+                                            button { class: "save", r#type: "submit", "Save user" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

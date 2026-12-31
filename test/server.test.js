@@ -3,10 +3,14 @@ const { after, before, test } = require("node:test");
 const {
   applicationCollections,
   auditLogDescriptor,
+  calculateTransactionsPerSecond,
   createServer,
+  decryptDatabaseCredential,
+  encryptDatabasePassword,
   isApplicationState,
   isTopologyLayoutUpdate
 } = require("../server");
+const { parseRedisInfo } = require("../target-collector");
 
 const testState = {
   databases: [{ id:7, name:"inventory-db", type:"MYSQL" }],
@@ -79,6 +83,7 @@ before(async () => {
     if (query.includes("FROM master.app_data_state")) {
       return { rows:applicationDataInitialized ? [{ id:1 }] : [] };
     }
+    if (query.includes("FROM master.monitored_databases AS target")) return { rows:[] };
     const collectionRead = Object.entries(applicationCollections).find(([, descriptor]) => query.includes(`FROM ${descriptor.table}`));
     if (collectionRead) {
       const [collection, descriptor] = collectionRead;
@@ -240,6 +245,33 @@ test("validates required application data collections", () => {
   assert.equal(isApplicationState({ ...testState, settings:[] }), false);
 });
 
+test("encrypts target passwords with authenticated encryption and calculates counter rates", () => {
+  const previousKey = process.env.CREDENTIAL_ENCRYPTION_KEY;
+  process.env.CREDENTIAL_ENCRYPTION_KEY = "11".repeat(32);
+  try {
+    const encrypted = encryptDatabasePassword("target-password");
+    assert.notEqual(encrypted.ciphertext, "target-password");
+    assert.deepEqual(decryptDatabaseCredential({
+      username:"monitor",
+      password_ciphertext:encrypted.ciphertext,
+      password_nonce:encrypted.nonce,
+      password_tag:encrypted.tag
+    }), { username:"monitor", password:"target-password" });
+    assert.equal(calculateTransactionsPerSecond("120", "20", new Date(0), new Date(10000)), 10);
+    assert.equal(calculateTransactionsPerSecond("20", "120", new Date(0), new Date(10000)), 0);
+  } finally {
+    if (previousKey === undefined) delete process.env.CREDENTIAL_ENCRYPTION_KEY;
+    else process.env.CREDENTIAL_ENCRYPTION_KEY = previousKey;
+  }
+});
+
+test("parses Redis INFO fields without treating section headers as data", () => {
+  assert.deepEqual(parseRedisInfo("# Clients\r\nconnected_clients:12\r\n\r\ntotal_commands_processed:345\r\n"), {
+    connected_clients:"12",
+    total_commands_processed:"345"
+  });
+});
+
 test("persists and returns application state through the API", async () => {
   const emptyResponse = await fetch(`${baseUrl}/api/v1/state`);
   assert.equal(emptyResponse.status, 200);
@@ -268,6 +300,12 @@ test("rejects invalid application state and exposes the registered app version",
   const versionResponse = await fetch(`${baseUrl}/api/v1/version`);
   assert.equal(versionResponse.status, 200);
   assert.match((await versionResponse.json()).version, /^\d+\.\d+\.\d+$/);
+});
+
+test("exposes target samples from the live monitoring endpoint", async () => {
+  const response = await fetch(`${baseUrl}/api/v1/databases/live`);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), []);
 });
 
 test("validates and persists topology layout and auto-layout updates", async () => {
