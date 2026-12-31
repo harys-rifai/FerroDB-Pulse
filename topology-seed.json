@@ -1,0 +1,31 @@
+{
+  "slug": "prod-core",
+  "name": "Production core",
+  "environment": "prod",
+  "viewport": { "x": 0, "y": 0, "zoom": 1 },
+  "nodes": [
+    { "id": "11111111-1111-4111-a111-111111111111", "node_key": "web-client", "label": "Web & POS", "node_type": "client", "pos_x": 35, "pos_y": 300, "metadata_json": { "latencyMs": 8, "throughput": 8400, "throughputUnit": "req/s", "rxBps": 286000, "txBps": 640000 } },
+    { "id": "22222222-2222-4222-a222-222222222222", "node_key": "api-gateway", "label": "API Gateway", "node_type": "gateway", "pos_x": 255, "pos_y": 300, "metadata_json": { "latencyMs": 12, "throughput": 8400, "throughputUnit": "req/s", "rxBps": 640000, "txBps": 712000 } },
+    { "id": "33333333-3333-4333-a333-333333333333", "node_key": "connection-proxy", "label": "Connection Proxy", "node_type": "proxy", "pos_x": 475, "pos_y": 300, "metadata_json": { "latencyMs": 3, "throughput": 3200, "throughputUnit": "req/s", "rxBps": 712000, "txBps": 895000 } },
+    { "id": "44444444-4444-4444-a444-444444444444", "node_key": "payments-service", "label": "Payments Service", "node_type": "app", "pos_x": 695, "pos_y": 145, "metadata_json": { "latencyMs": 21, "throughput": 2180, "throughputUnit": "req/s", "rxBps": 348000, "txBps": 427000, "cpuPct": 38, "memPct": 61 } },
+    { "id": "55555555-5555-4555-a555-555555555555", "node_key": "customer-service", "label": "Customer Service", "node_type": "app", "pos_x": 695, "pos_y": 405, "metadata_json": { "latencyMs": 34, "throughput": 1020, "throughputUnit": "req/s", "rxBps": 173000, "txBps": 314000, "cpuPct": 57, "memPct": 72 } },
+    { "id": "66666666-6666-4666-a666-666666666666", "node_key": "payments-api", "label": "Payments API", "node_type": "api", "pos_x": 915, "pos_y": 145, "metadata_json": { "latencyMs": 18, "throughput": 2180, "throughputUnit": "req/s", "rxBps": 427000, "txBps": 519000, "errorRatePct": 0.1 } },
+    { "id": "77777777-7777-4777-a777-777777777777", "node_key": "customer-api", "label": "Customer API", "node_type": "api", "pos_x": 915, "pos_y": 405, "metadata_json": { "latencyMs": 31, "throughput": 1020, "throughputUnit": "req/s", "rxBps": 314000, "txBps": 286000, "errorRatePct": 0.4 } },
+    { "id": "88888888-8888-4888-a888-888888888888", "node_key": "billing-oracle", "label": "Billing Oracle", "node_type": "db", "engine": "ORACLE", "pos_x": 1135, "pos_y": 60, "target_database_id": 3, "metadata_json": { "targetDatabaseId": 3, "latencyMs": 18, "throughput": 640, "throughputUnit": "TPS", "rxBps": 519000, "txBps": 445000, "cpuPct": 38, "memPct": 62 } },
+    { "id": "99999999-9999-4999-a999-999999999999", "node_key": "core-banking", "label": "Core Banking", "node_type": "db", "engine": "POSTGRES", "pos_x": 1135, "pos_y": 265, "target_database_id": 1, "metadata_json": { "targetDatabaseId": 1, "latencyMs": 11, "throughput": 1250, "throughputUnit": "TPS", "rxBps": 286000, "txBps": 362000, "cpuPct": 42, "memPct": 58 } },
+    { "id": "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa", "node_key": "sessions-cache", "label": "Sessions Cache", "node_type": "db", "engine": "REDIS", "pos_x": 1135, "pos_y": 470, "target_database_id": 2, "metadata_json": { "targetDatabaseId": 2, "latencyMs": 2, "throughput": 18400, "throughputUnit": "QPS", "rxBps": 173000, "txBps": 286000, "cpuPct": 29, "memPct": 47 } },
+    { "id": "bbbbbbbb-bbbb-4bbb-abbb-bbbbbbbbbbbb", "node_key": "inventory-db", "label": "Inventory DB", "node_type": "db", "engine": "MYSQL", "pos_x": 1135, "pos_y": 675, "health_status": "offline", "open_issues_cnt": 1, "metadata_json": { "targetDatabaseId": 7, "latencyMs": 0, "throughput": 0, "throughputUnit": "TPS", "rxBps": 0, "txBps": 0, "errorRatePct": 100, "cpuPct": 0, "memPct": 0 } }
+  ],
+  "edges": [
+    { "id": "a1111111-1111-4111-a111-111111111111", "source": "web-client", "target": "api-gateway", "latency_ms": 8, "rps_or_tps": 8400, "rx_bps": 286000, "tx_bps": 640000 },
+    { "id": "a2222222-2222-4222-a222-222222222222", "source": "api-gateway", "target": "connection-proxy", "latency_ms": 3, "rps_or_tps": 8400, "rx_bps": 640000, "tx_bps": 712000 },
+    { "id": "a3333333-3333-4333-a333-333333333333", "source": "connection-proxy", "target": "payments-service", "latency_ms": 6, "rps_or_tps": 2180, "rx_bps": 348000, "tx_bps": 427000 },
+    { "id": "a4444444-4444-4444-a444-444444444444", "source": "connection-proxy", "target": "customer-service", "latency_ms": 9, "rps_or_tps": 1020, "rx_bps": 173000, "tx_bps": 314000 },
+    { "id": "a5555555-5555-4555-a555-555555555555", "source": "payments-service", "target": "payments-api", "latency_ms": 18, "rps_or_tps": 2180, "rx_bps": 427000, "tx_bps": 519000 },
+    { "id": "a6666666-6666-4666-a666-666666666666", "source": "customer-service", "target": "customer-api", "latency_ms": 31, "rps_or_tps": 1020, "rx_bps": 314000, "tx_bps": 286000 },
+    { "id": "a7777777-7777-4777-a777-777777777777", "source": "payments-api", "target": "billing-oracle", "protocol": "sql", "latency_ms": 18, "rps_or_tps": 640, "rx_bps": 519000, "tx_bps": 445000 },
+    { "id": "a8888888-8888-4888-a888-888888888888", "source": "customer-api", "target": "core-banking", "protocol": "sql", "latency_ms": 11, "rps_or_tps": 1250, "rx_bps": 286000, "tx_bps": 362000 },
+    { "id": "a9999999-9999-4999-a999-999999999999", "source": "customer-service", "target": "sessions-cache", "protocol": "tcp", "latency_ms": 2, "rps_or_tps": 18400, "rx_bps": 173000, "tx_bps": 286000 },
+    { "id": "aaaaaaaa-bbbb-4aaa-aaaa-aaaaaaaaaaaa", "source": "customer-api", "target": "inventory-db", "protocol": "sql", "status": "offline", "error_rate_pct": 100, "pulse_enabled": false }
+  ]
+}

@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { after, before, test } = require("node:test");
-const { createServer, isApplicationState } = require("../server");
+const { createServer, isApplicationState, isTopologyLayoutUpdate } = require("../server");
 
 const testState = {
   databases: [],
@@ -28,6 +28,13 @@ before(async () => {
       if (query.includes("INSERT INTO public.app_state")) {
         storedState = JSON.parse(values[0]);
         return { rows: [] };
+      }
+      if (query.includes("UPDATE public.app_state")) {
+        const slug = values[0];
+        const view = JSON.parse(values[1]);
+        storedState.topology ||= { views:{} };
+        storedState.topology.views[slug] = view;
+        return { rows:[{ id:1 }], rowCount:1 };
       }
       throw new Error(`Unexpected test query: ${query}`);
     }
@@ -79,6 +86,50 @@ test("rejects invalid application state and exposes the registered app version",
   assert.match((await versionResponse.json()).version, /^\d+\.\d+\.\d+$/);
 });
 
+test("validates and persists topology layout and auto-layout updates", async () => {
+  storedState.topology = {
+    selectedSlug:"prod-core",
+    views:{
+      "prod-core":{
+        slug:"prod-core",name:"Production core",environment:"prod",
+        viewport:{x:0,y:0,zoom:1},
+        nodes:[{id:"node-db",node_type:"db",pos_x:20,pos_y:30,is_pinned:true,targetDatabaseId:7}],
+        edges:[]
+      }
+    }
+  };
+  const update = {
+    view_slug:"prod-core",
+    viewport:{x:10,y:20,zoom:1.25},
+    nodes:[{node_id:"node-db",pos_x:140,pos_y:90,is_pinned:true}]
+  };
+  assert.equal(isTopologyLayoutUpdate(update), true);
+  assert.equal(isTopologyLayoutUpdate({ ...update, nodes:[] }), false);
+  assert.equal(isTopologyLayoutUpdate({ ...update, viewport:{x:0,y:0,zoom:5} }), false);
+
+  const initial = await fetch(`${baseUrl}/api/v1/topology/views/prod-core`);
+  assert.equal(initial.status, 200);
+  assert.equal((await initial.json()).view.slug, "prod-core");
+
+  const save = await fetch(`${baseUrl}/api/v1/topology/nodes/positions`, {
+    method:"PATCH",
+    headers:{ "Content-Type":"application/json" },
+    body:JSON.stringify(update)
+  });
+  assert.equal(save.status, 200);
+  const savedView = (await save.json()).view;
+  assert.equal(savedView.nodes[0].pos_x, 140);
+  assert.equal(savedView.viewport.zoom, 1.25);
+
+  const autoLayout = await fetch(`${baseUrl}/api/v1/topology/views/prod-core/auto-layout`, { method:"POST" });
+  assert.equal(autoLayout.status, 200);
+  assert.equal((await autoLayout.json()).view.nodes[0].pos_x, 1140);
+
+  const issues = await fetch(`${baseUrl}/api/v1/topology/nodes/node-db/issues`);
+  assert.equal(issues.status, 200);
+  assert.deepEqual((await issues.json()).issues, []);
+});
+
 test("serves the app entry point and direct metric routes", async () => {
   const homeResponse = await fetch(`${baseUrl}/`);
   assert.equal(homeResponse.status, 200);
@@ -87,4 +138,8 @@ test("serves the app entry point and direct metric routes", async () => {
   const metricResponse = await fetch(`${baseUrl}/databases/1/metrics`);
   assert.equal(metricResponse.status, 200);
   assert.match(await metricResponse.text(), /id="app"/);
+
+  const topologyResponse = await fetch(`${baseUrl}/topology/prod-core`);
+  assert.equal(topologyResponse.status, 200);
+  assert.match(await topologyResponse.text(), /id="topologyView"/);
 });

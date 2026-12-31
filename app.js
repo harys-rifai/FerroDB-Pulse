@@ -609,8 +609,7 @@ async function persistTopologyLayout() {
       })
     });
     if (!response.ok) throw new Error(`Layout save failed with HTTP ${response.status}`);
-    const result = await response.json();
-    topologyState.views[graph.slug] = result.view;
+    await response.json();
     topologySaveStatus = "saved";
     updateTopologySaveState("saved");
   } catch (error) {
@@ -1308,6 +1307,19 @@ const modal = document.getElementById("databaseModal");
 function closeModal() { backdrop.classList.add("hidden"); }
 backdrop.addEventListener("click", event => { if (event.target === backdrop) closeModal(); });
 window.addEventListener("popstate", () => {
+  const topologyRoute = window.location.pathname.match(/^\/topology\/([a-z0-9-]+)$/);
+  if (topologyRoute && !app.classList.contains("hidden")) {
+    topologyState.selectedSlug = topologyRoute[1];
+    currentNavView = "topology";
+    document.getElementById("dashboardView").classList.add("hidden");
+    document.getElementById("databaseView").classList.add("hidden");
+    document.getElementById("detailView").classList.add("hidden");
+    document.getElementById("topologyView").classList.remove("hidden");
+    document.getElementById("pageTitle").textContent = "Topology";
+    document.querySelectorAll(".nav-item[data-view]").forEach(item => item.classList.toggle("active", item.dataset.view === "topology"));
+    renderTopologyPage();
+    return;
+  }
   const route = window.location.pathname.match(/^\/databases\/(\d+)\/metrics$/);
   const routeDb = route && databases.find(item => item.id === Number(route[1]));
   if (routeDb && !app.classList.contains("hidden")) {
@@ -1322,11 +1334,27 @@ window.addEventListener("popstate", () => {
   if (!detailView.classList.contains("hidden")) {
     detailView.classList.add("hidden");
     if (detailReturnView === "dashboard") document.getElementById("dashboardView").classList.remove("hidden");
+    else if (detailReturnView === "topology") {
+      document.getElementById("topologyView").classList.remove("hidden");
+      document.getElementById("pageTitle").textContent = "Topology";
+      renderTopologyPage();
+    }
     else {
       document.getElementById("databaseView").classList.remove("hidden");
       if (detailReturnView === "databases") renderDatabasesPage();
       if (detailReturnView === "alerts") renderAlertsPage();
     }
+    document.querySelectorAll(".nav-item[data-view]").forEach(item => item.classList.toggle("active", item.dataset.view === detailReturnView));
+    currentNavView = detailReturnView;
+    return;
+  }
+  if (currentNavView === "topology") {
+    document.getElementById("topologyView").classList.add("hidden");
+    document.getElementById("dashboardView").classList.remove("hidden");
+    document.getElementById("pageTitle").textContent = "Overview";
+    document.querySelectorAll(".nav-item[data-view]").forEach(item => item.classList.toggle("active", item.dataset.view === "dashboard"));
+    currentNavView = "dashboard";
+    applyDashboardFilters();
   }
 });
 
@@ -1376,6 +1404,7 @@ function renderDetailPage(db, navigate = true) {
   if (navigate) history.pushState({ detailId:db.id }, "", `/databases/${db.id}/metrics?range=1h`);
   document.getElementById("dashboardView").classList.add("hidden");
   document.getElementById("databaseView").classList.add("hidden");
+  document.getElementById("topologyView").classList.add("hidden");
   const view = document.getElementById("detailView");
   view.classList.remove("hidden");
   document.getElementById("pageTitle").textContent = db.name;
@@ -1428,13 +1457,18 @@ function renderDetailPage(db, navigate = true) {
   view.querySelector("#detailBack").addEventListener("click", () => {
     view.classList.add("hidden");
     if (detailReturnView === "dashboard") document.getElementById("dashboardView").classList.remove("hidden");
+    else if (detailReturnView === "topology") {
+      document.getElementById("topologyView").classList.remove("hidden");
+      renderTopologyPage();
+    }
     else {
       document.getElementById("databaseView").classList.remove("hidden");
       if (detailReturnView === "databases") renderDatabasesPage();
       if (detailReturnView === "alerts") renderAlertsPage();
     }
     document.getElementById("pageTitle").textContent = detailReturnView === "dashboard" ? "Overview" : detailReturnView.charAt(0).toUpperCase() + detailReturnView.slice(1);
-    history.pushState({ view:detailReturnView }, "", "/");
+    document.querySelectorAll(".nav-item[data-view]").forEach(item => item.classList.toggle("active", item.dataset.view === detailReturnView));
+    history.pushState({ view:detailReturnView }, "", detailReturnView === "topology" ? `/topology/${topologyState.selectedSlug}` : "/");
     currentNavView = detailReturnView;
   });
   view.querySelector("#detailEdit").classList.toggle("hidden", !["ADMIN","DBA"].includes(currentSessionRole()));
