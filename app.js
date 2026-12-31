@@ -1,0 +1,1088 @@
+const dbIcons = {
+  POSTGRES: '<svg viewBox="0 0 24 24"><path fill="#3a75a6" d="M12 2c-4.8 0-8 2.4-8 6.2 0 2.7 1.5 4.8 3.7 5.8-.4 2.2-.2 4.4.6 6.1.5 1 1.5 1.6 2.4.9.8-.6.7-2 .7-3.2 1.7 1.1 3.2 1 4.2-.1 1.1-1.2 1-3.1.9-4.7 2-.8 3.5-2.8 3.5-5.1C20 4.4 16.8 2 12 2Zm6 7.2c-.8-.1-1.5.1-2.1.5-.8-1.2-2.1-2-3.9-2-2.5 0-4.5 1.7-4.5 4.1 0 1.8 1 3 2.5 3.6-.2 1.4-.3 3.1-.1 4.1.1.5.4.8.7.5.5-.5.3-2 .5-3.2.8.4 1.7.6 2.7.5 1.7-.1 2.8-.9 3.3-2.1.3.8.9 1.3 1.6 1.3.5 0 .8-.4.7-.8-.1-.5-.7-.7-1.1-1.1.7-1.4.8-2.9.2-4.2.1-.5-.2-1.1-.5-1.2Z"/></svg>',
+  REDIS: '<svg viewBox="0 0 24 24"><path fill="#c94b45" d="M12 3 3.5 7.2 12 11l8.5-3.8L12 3Zm-8.5 7v5L12 19l8.5-4v-5L12 14l-8.5-4Zm0 6.7V21l8.5 2 8.5-2v-4.3L12 21l-8.5-4.3Z"/><path fill="#fff" d="m8 9.2 4 1.8 4-1.8-4-1.8-4 1.8Zm0 6.5 4 1.8 4-1.8-4-1.8-4 1.8Z"/></svg>',
+  ORACLE: '<svg viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="10" ry="6" fill="#e56e5d"/><ellipse cx="12" cy="12" rx="6.5" ry="3.5" fill="#fff"/><text x="12" y="14" text-anchor="middle" font-size="5" fill="#e56e5d" font-family="Arial" font-weight="700">ORACLE</text></svg>',
+  MYSQL: '<svg viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3" fill="#547e9f"/><path fill="#547e9f" d="M4 5v6c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 11v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/><path fill="#fff" d="M7 6.5c2.8.8 7.3.8 10 0v2.8c-2.8.8-7.2.8-10 0V6.5Z"/></svg>',
+  MONGODB: '<svg viewBox="0 0 24 24"><path fill="#4e9b6c" d="M12 2c4.5 4.4 5.2 9.2 2.2 13.2-.8 1.1-1.5 1.8-2.2 2.3-.7-.5-1.4-1.2-2.2-2.3C6.8 11.2 7.5 6.4 12 2Z"/><path fill="#326b4b" d="M12 17.5v4h-1.5v-4.2c.5.3 1 .2 1.5.2Z"/></svg>',
+  SQLSERVER: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3" fill="#b54d46"/><text x="12" y="16" text-anchor="middle" font-size="10" fill="#fff" font-family="Arial" font-weight="700">S</text></svg>'
+};
+
+let databases = [
+  { id: 1, name:"core-banking", dbName:"core_banking", host:"10.0.1.15", port:5432, type:"POSTGRES", connections:42, tps:"1,250", status:"UP" },
+  { id: 2, name:"sessions-cache", dbName:"db-0", host:"10.0.1.20", port:6379, type:"REDIS", connections:118, tps:"18,400", status:"UP" },
+  { id: 3, name:"billing-oracle", dbName:"ORCLPROD", host:"10.0.1.30", port:1521, type:"ORACLE", connections:85, tps:"640", status:"UP", config:{ deployment:"on_premise", identifier:"service_name", protocol:"tcp", sysdba:false, collectSlowSql:true, slowSqlLimit:20, collectLocks:true } },
+  { id: 4, name:"customer-db", dbName:"customers", host:"10.0.2.14", port:3306, type:"MYSQL", connections:67, tps:"2,180", status:"DEGRADED" },
+  { id: 5, name:"analytics-store", dbName:"analytics", host:"10.0.3.8", port:27017, type:"MONGODB", connections:31, tps:"890", status:"UP" },
+  { id: 6, name:"erp-mssql", dbName:"ERP_PROD", host:"10.0.4.21", port:1433, type:"SQLSERVER", connections:54, tps:"1,420", status:"UP" },
+  { id: 7, name:"inventory-db", dbName:"inventory", host:"10.0.2.18", port:3306, type:"MYSQL", connections:0, tps:"0", status:"DOWN" },
+  { id: 8, name:"session-replica", dbName:"db-2", host:"10.0.1.22", port:6379, type:"REDIS", connections:96, tps:"12,630", status:"UP" }
+];
+
+let users = [
+  { id: 1, name:"Alex Morgan", username:"admin", email:"alex@ferrodb.local", password:"1234", role:"ADMIN", status:"Active", lastLogin:"Today, 09:42" },
+  { id: 6, name:"Harys", username:"harys", email:"harys@ferrodb.local", password:"1234", role:"ADMIN", status:"Active", lastLogin:"Never" },
+  { id: 2, name:"Sarah Chen", username:"sarah", email:"sarah.chen@ferrodb.local", password:"1234", role:"DBA", status:"Active", lastLogin:"Today, 08:18" },
+  { id: 3, name:"Marcus Lee", username:"marcus", email:"marcus.lee@ferrodb.local", password:"1234", role:"DBA", status:"Active", lastLogin:"Yesterday, 17:05" },
+  { id: 4, name:"Nina Patel", username:"nina", email:"nina.patel@ferrodb.local", password:"1234", role:"VIEWER", status:"Active", lastLogin:"Dec 29, 14:22" },
+  { id: 5, name:"James Wilson", username:"james", email:"james.wilson@ferrodb.local", password:"1234", role:"VIEWER", status:"Disabled", lastLogin:"Dec 18, 11:36" }
+];
+
+let alerts = [
+  { id: 1, ruleId:"db-down", severity:"Critical", database:"inventory-db", databaseId:7, title:"Database connection unavailable", message:"Connection refused at 10.0.2.18:3306", time:"6 minutes ago", metric:"db_down", value:"DOWN", state:"Firing" },
+  { id: 2, ruleId:"memory-high", severity:"Warning", database:"customer-db", databaseId:4, title:"High memory utilization", message:"Memory usage exceeded 85% for 12 minutes", time:"18 minutes ago", metric:"mem_pct", value:"87%", state:"Acknowledged" },
+  { id: 3, ruleId:"slow-query", severity:"Warning", database:"analytics-store", databaseId:5, title:"Slow query threshold reached", message:"12 queries exceeded 2,000 ms", time:"34 minutes ago", metric:"slow_query_count", value:"12", state:"Firing" },
+  { id: 4, ruleId:"partition-created", severity:"Info", database:"core-banking", databaseId:1, title:"Partition created", message:"resource.db_metrics_2027_01 created successfully", time:"2 hours ago", metric:"maintenance", value:"OK", state:"Resolved" }
+];
+
+let alertRules = [
+  { id:1, name:"Database unavailable", metric:"db_down", operator:"==", threshold:"DOWN", recovery:"UP", severity:"Critical", duration:60, cooldown:900, enabled:true, channels:["email","slack"] },
+  { id:2, name:"High memory utilization", metric:"mem_pct", operator:">", threshold:85, recovery:75, severity:"Warning", duration:180, cooldown:900, enabled:true, channels:["email"] },
+  { id:3, name:"Slow queries", metric:"slow_query_count", operator:">", threshold:10, recovery:5, severity:"Warning", duration:180, cooldown:600, enabled:true, channels:["slack"] }
+];
+let maintenanceWindows = [
+  { id:1, databaseId:3, reason:"Quarterly Oracle patching", startsAt:"2027-01-05T01:00", endsAt:"2027-01-05T03:00" }
+];
+let auditLogs = [
+  { at:"2026-12-31 09:40:12", actor:"Harys", action:"LOGIN", target:"Application", detail:"Successful sign in", level:"info" },
+  { at:"2026-12-31 09:31:04", actor:"Sarah Chen", action:"UPDATE_DATABASE", target:"customer-db", detail:"Connection settings updated", level:"info" },
+  { at:"2026-12-31 09:22:39", actor:"Harys", action:"ACKNOWLEDGE_ALERT", target:"customer-db", detail:"High memory utilization acknowledged", level:"warning" },
+  { at:"2026-12-31 08:18:02", actor:"Alex Morgan", action:"CREATE_USER", target:"sarah.chen@ferrodb.local", detail:"Created DBA account", level:"info" }
+];
+let currentNavView = "dashboard";
+let detailReturnView = "dashboard";
+let selectedMetricRange = "1h";
+
+const loginPage = document.getElementById("loginPage");
+const app = document.getElementById("app");
+const sessionKey = "ferrodb_pulse_session";
+function currentSessionRole() {
+  const session = JSON.parse(localStorage.getItem(sessionKey) || "{}");
+  return users.find(user => user.username === session.username || user.email === session.username)?.role || session.role || "VIEWER";
+}
+
+function showAuthenticatedWorkspace(username) {
+  loginPage.classList.add("hidden");
+  app.classList.remove("hidden");
+  const sessionUser = users.find(user =>
+    user.username === username || user.email?.toLowerCase() === String(username).toLowerCase()
+  );
+  if (sessionUser) {
+    const profile = document.querySelector(".profile-button");
+    if (profile) {
+      const initials = sessionUser.name.split(" ").map(word => word[0]).join("").slice(0, 2).toUpperCase();
+      profile.querySelector(".avatar").textContent = initials;
+      profile.querySelector("strong").textContent = sessionUser.name;
+      profile.querySelector("small").textContent = sessionUser.role === "ADMIN" ? "Administrator" : sessionUser.role;
+    }
+    document.querySelectorAll(".admin-only").forEach(element => element.classList.toggle("hidden", sessionUser.role !== "ADMIN"));
+    document.querySelectorAll(".dba-admin-only").forEach(element => element.classList.toggle("hidden", !["ADMIN","DBA"].includes(sessionUser.role)));
+    document.querySelectorAll(".management-control").forEach(element => element.classList.toggle("hidden", !["ADMIN","DBA"].includes(sessionUser.role)));
+  }
+  currentNavView = "dashboard";
+  document.getElementById("dashboardView").classList.remove("hidden");
+  document.getElementById("databaseView").classList.add("hidden");
+  document.getElementById("detailView").classList.add("hidden");
+  document.getElementById("pageTitle").textContent = "Overview";
+  document.querySelectorAll(".nav-item[data-view]").forEach(item => item.classList.toggle("active", item.dataset.view === "dashboard"));
+  applyDashboardFilters();
+}
+
+function restoreSession() {
+  const session = localStorage.getItem(sessionKey);
+  if (session) {
+    try {
+      const { username } = JSON.parse(session);
+      if (username) showAuthenticatedWorkspace(username);
+    } catch {
+      localStorage.removeItem(sessionKey);
+    }
+  }
+}
+
+document.getElementById("togglePassword").addEventListener("click", () => {
+  const input = document.getElementById("loginPassword");
+  input.type = input.type === "password" ? "text" : "password";
+});
+document.getElementById("loginForm").addEventListener("submit", (event) => {
+  event.preventEventDefault;
+});
+// Keep submit behavior explicit to avoid browser validation surprises.
+document.getElementById("loginForm").onsubmit = (event) => {
+  event.preventDefault();
+  const button = event.currentTarget.querySelector(".sign-in");
+  const username = document.getElementById("loginName").value.trim();
+  const password = document.getElementById("loginPassword").value;
+  const account = users.find(user =>
+    user.status !== "Disabled" &&
+    (user.username === username || user.email?.toLowerCase() === username.toLowerCase()) &&
+    user.password === password
+  );
+  if (!account) {
+    toast("Invalid username or password");
+    document.getElementById("loginPassword").focus();
+    return;
+  }
+  button.innerHTML = '<span>Signing in...</span><span class="arrow">···</span>';
+  setTimeout(() => {
+    account.lastLogin = "Just now";
+    localStorage.setItem(sessionKey, JSON.stringify({ username: account.username || account.email, role: account.role }));
+    recordAudit("LOGIN", "Application", "Successful sign in", "info", account.name);
+    showAuthenticatedWorkspace(account.username || account.email);
+    const route = window.location.pathname.match(/^\/databases\/(\d+)\/metrics$/);
+    const routeDb = route && databases.find(item => item.id === Number(route[1]));
+    if (routeDb) renderDetailPage(routeDb, false);
+  }, 650);
+};
+
+function renderDatabaseTable(list = databases) {
+  const tbody = document.getElementById("databaseTable");
+  tbody.innerHTML = list.map(db => `
+    <tr>
+      <td><div class="db-name"><button class="db-logo ${databaseAlertClass(db.id)}" data-detail="${db.id}" aria-label="Open ${db.name}">${dbIcons[db.type] || dbIcons.MYSQL}</button><div><strong>${db.name}</strong><small>${db.dbName}</small></div></div></td>
+      <td><span class="host">${db.host}:${db.port}</span></td>
+      <td><span class="engine-badge">${db.type === "MYSQL" ? "MYSQL" : db.type}</span></td>
+      <td>${db.connections}</td>
+      <td>${db.tps}</td>
+      <td><span class="status ${db.status.toLowerCase()}">${db.status}</span></td>
+      <td><button class="row-menu" data-detail="${db.id}" aria-label="Database actions">•••</button></td>
+    </tr>`).join("");
+  document.getElementById("tableCount").textContent = `Showing ${list.length} of ${databases.length} databases`;
+  document.getElementById("sideDbCount").textContent = databases.length;
+  document.getElementById("totalDbValue").textContent = databases.length;
+  document.querySelectorAll("[data-detail]").forEach(button => button.addEventListener("click", () => openDetail(Number(button.dataset.detail))));
+}
+
+function databaseAlertClass(dbId) {
+  const firing = alerts.find(alert => alert.databaseId === dbId && alert.state === "Firing");
+  if (!firing) return "";
+  return firing.severity === "Critical" ? "critical-indicator" : "warning-indicator";
+}
+
+function refreshAlertDatabaseIndicators() {
+  renderDatabaseTable();
+  if (currentNavView === "databases") renderDatabasesPage();
+}
+renderDatabaseTable();
+updateAlertBadge();
+restoreSession();
+const detailRoute = window.location.pathname.match(/^\/databases\/(\d+)\/metrics$/);
+if (detailRoute && !app.classList.contains("hidden")) {
+const rangeParam = new URLSearchParams(window.location.search).get("range");
+if (rangeParam && ["1m","15m","1h","24h","7d","30d","90d"].includes(rangeParam)) selectedMetricRange = rangeParam;
+if (new URLSearchParams(window.location.search).has("from") && new URLSearchParams(window.location.search).has("to")) selectedMetricRange = "custom";
+  const routeDb = databases.find(item => item.id === Number(detailRoute[1]));
+  if (routeDb) renderDetailPage(routeDb, false);
+}
+
+function applyDashboardFilters() {
+  const value = document.getElementById("databaseSearch").value.toLowerCase();
+  const status = document.getElementById("dashboardStatusFilter").value;
+  renderDatabaseTable(databases.filter(db =>
+    `${db.name} ${db.host} ${db.type} ${db.dbName}`.toLowerCase().includes(value) &&
+    (!status || db.status === status)
+  ));
+}
+document.getElementById("databaseSearch").addEventListener("input", applyDashboardFilters);
+document.getElementById("dashboardStatusFilter").addEventListener("change", applyDashboardFilters);
+document.getElementById("refreshButton").addEventListener("click", (event) => {
+  event.currentTarget.style.transform = "rotate(180deg)";
+  setTimeout(() => event.currentTarget.style.transform = "", 350);
+  toast("Database metrics refreshed");
+});
+
+document.querySelectorAll(".nav-item[data-view]").forEach(item => item.addEventListener("click", () => {
+  document.querySelectorAll(".nav-item").forEach(nav => nav.classList.remove("active"));
+  item.classList.add("active");
+  const view = item.dataset.view;
+  const session = JSON.parse(localStorage.getItem(sessionKey) || "{}");
+  const currentUser = users.find(user => user.username === session.username || user.email === session.username);
+  if ((view === "users" || view === "audit") && currentUser?.role !== "ADMIN") {
+    toast("This menu is available to administrators only");
+    return;
+  }
+  currentNavView = view;
+  const title = view === "dashboard" ? "Overview" : view.charAt(0).toUpperCase() + view.slice(1);
+  document.getElementById("pageTitle").textContent = title;
+  document.querySelector(".sidebar").classList.remove("open");
+
+  document.getElementById("dashboardView").classList.toggle("hidden", view !== "dashboard");
+  document.getElementById("databaseView").classList.toggle("hidden", view === "dashboard");
+  document.getElementById("detailView").classList.add("hidden");
+
+  if (view === "databases") renderDatabasesPage();
+  if (view === "users") renderUsersPage();
+  if (view === "audit") renderAuditPage();
+  if (view === "alerts") renderAlertsPage();
+  if (view === "settings") renderSettingsPage();
+  if (view === "dashboard") applyDashboardFilters();
+}));
+document.getElementById("mobileMenu").addEventListener("click", () => document.querySelector(".sidebar").classList.toggle("open"));
+document.querySelector(".topbar-actions .icon-button").addEventListener("click", () => {
+  document.querySelector('[data-view="alerts"]').click();
+});
+const profileMenuButton = document.getElementById("profileMenuButton");
+const profileDropdown = document.getElementById("profileDropdown");
+profileMenuButton.addEventListener("click", event => {
+  event.stopPropagation();
+  const open = !profileDropdown.classList.contains("hidden");
+  profileDropdown.classList.toggle("hidden", open);
+  profileMenuButton.setAttribute("aria-expanded", String(!open));
+});
+document.addEventListener("click", event => {
+  if (!event.target.closest(".profile-menu")) {
+    profileDropdown.classList.add("hidden");
+    profileMenuButton.setAttribute("aria-expanded", "false");
+  }
+});
+profileDropdown.querySelectorAll("[data-profile-action]").forEach(button => button.addEventListener("click", () => {
+  profileDropdown.classList.add("hidden");
+  profileMenuButton.setAttribute("aria-expanded", "false");
+  const action = button.dataset.profileAction;
+  if (action === "settings") document.querySelector('[data-view="settings"]').click();
+  if (action === "profile") openProfileModal();
+  if (action === "logout") document.getElementById("logoutButton").click();
+}));
+document.getElementById("logoutButton").addEventListener("click", () => {
+  localStorage.removeItem(sessionKey);
+  app.classList.add("hidden");
+  loginPage.classList.remove("hidden");
+});
+
+function pageHeader(title, subtitle, actionLabel, actionId) {
+  const controlClass = actionId === "userAdd" ? "admin-only" : "management-control";
+  return `<div class="page-heading"><div><h1>${title}</h1><p>${subtitle}</p></div>${actionLabel ? `<div class="heading-actions"><button id="${actionId}" class="primary-button ${controlClass}"><span>+</span>${actionLabel}</button></div>` : ""}</div>`;
+}
+
+function renderDatabasesPage() {
+  const view = document.getElementById("databaseView");
+  view.innerHTML = `${pageHeader("Database inventory", "Manage connection targets and monitoring status", "Add database", "inventoryAdd")}
+    <section class="database-panel">
+      <div class="panel-toolbar">
+        <div class="search-wrap"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><input id="inventorySearch" placeholder="Search database inventory..." /></div>
+        <div class="toolbar-actions"><select id="inventoryEngineFilter" class="table-filter" aria-label="Filter database engine"><option value="">All engines</option>${[...new Set(databases.map(db => db.type))].map(type => `<option>${type}</option>`).join("")}</select></div>
+      </div>
+      <div class="table-wrap"><table><thead><tr><th>Database</th><th>Endpoint</th><th>Engine</th><th>Monitoring</th><th>Last check</th><th>Status</th><th>Actions</th></tr></thead>
+      <tbody id="inventoryTable"></tbody></table></div>
+      <div class="panel-footer"><span id="inventoryCount">Showing ${databases.length} databases</span><div class="pagination"><button disabled>‹</button><button class="active">1</button><button disabled>›</button></div></div>
+    </section>`;
+  renderInventoryTable(databases);
+  const canManage = ["ADMIN","DBA"].includes(currentSessionRole());
+  document.getElementById("inventoryAdd").classList.toggle("hidden", !canManage);
+  document.getElementById("inventoryAdd").addEventListener("click", () => openDatabaseForm());
+  const applyInventoryFilters = () => {
+    const q = document.getElementById("inventorySearch").value.toLowerCase();
+    const engine = document.getElementById("inventoryEngineFilter").value;
+    renderInventoryTable(databases.filter(db =>
+      `${db.name} ${db.host} ${db.type} ${db.dbName}`.toLowerCase().includes(q) && (!engine || db.type === engine)
+    ));
+  };
+  document.getElementById("inventorySearch").addEventListener("input", applyInventoryFilters);
+  document.getElementById("inventoryEngineFilter").addEventListener("change", applyInventoryFilters);
+}
+
+function renderInventoryTable(list) {
+  const tbody = document.getElementById("inventoryTable");
+  if (!tbody) return;
+  tbody.innerHTML = list.map(db => `<tr>
+    <td><div class="db-name"><button class="db-logo ${databaseAlertClass(db.id)}" data-detail="${db.id}">${dbIcons[db.type] || dbIcons.MYSQL}</button><div><strong>${db.name}</strong><small>${db.dbName}</small></div></div></td>
+    <td><span class="host">${db.host}:${db.port}</span></td><td><span class="engine-badge">${db.type}</span></td>
+    <td><button class="toggle ${db.isActive === false ? "" : "on"}" data-monitor="${db.id}"><span></span>${db.isActive === false ? "Paused" : "Enabled"}</button></td><td>Just now</td>
+    <td><span class="status ${db.status.toLowerCase()}">${db.status}</span></td>
+    <td><div class="row-actions ${["ADMIN","DBA"].includes(currentSessionRole()) ? "" : "hidden"}"><button class="table-action" data-edit="${db.id}">Edit</button><button class="table-action danger" data-delete="${db.id}">Delete</button></div></td>
+  </tr>`).join("");
+  document.getElementById("inventoryCount").textContent = `Showing ${list.length} of ${databases.length} databases`;
+  tbody.querySelectorAll("[data-detail]").forEach(button => button.addEventListener("click", () => openDetail(Number(button.dataset.detail))));
+  tbody.querySelectorAll("[data-monitor]").forEach(button => button.addEventListener("click", () => {
+    const db = databases.find(item => item.id === Number(button.dataset.monitor));
+    if (db) {
+      db.isActive = db.isActive === false;
+      renderDatabasesPage();
+      toast(db.isActive ? "Monitoring resumed" : "Monitoring paused");
+    }
+  }));
+  tbody.querySelectorAll("[data-edit]").forEach(button => button.addEventListener("click", () => openDatabaseForm(databases.find(db => db.id === Number(button.dataset.edit)))));
+  tbody.querySelectorAll("[data-delete]").forEach(button => button.addEventListener("click", () => {
+    const db = databases.find(item => item.id === Number(button.dataset.delete));
+    if (db && confirm(`Delete ${db.name}?`)) {
+      databases = databases.filter(item => item.id !== db.id);
+      recordAudit("DELETE_DATABASE", db.name, "Database removed from inventory", "warning");
+      renderDatabaseTable();
+      renderDatabasesPage();
+      toast("Database removed");
+    }
+  }));
+}
+
+function renderUsersPage() {
+  const view = document.getElementById("databaseView");
+  view.innerHTML = `${pageHeader("User management", "Accounts and role-based access control", "Add user", "userAdd")}
+    <section class="database-panel">
+      <div class="panel-toolbar"><div class="search-wrap"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><input id="userSearch" placeholder="Search users..." /></div><div class="toolbar-actions"><select id="userRoleFilter" class="table-filter" aria-label="Filter user role"><option value="">All roles</option><option>ADMIN</option><option>DBA</option><option>VIEWER</option></select></div></div>
+      <div class="table-wrap"><table><thead><tr><th>User</th><th>Email</th><th>Role</th><th>Status</th><th>Last login</th><th>Actions</th></tr></thead><tbody id="userTable"></tbody></table></div>
+      <div class="panel-footer"><span id="userCount">Showing ${users.length} users</span><div class="pagination"><button disabled>‹</button><button class="active">1</button><button disabled>›</button></div></div>
+    </section>`;
+  renderUserTable(users);
+  document.getElementById("userAdd").classList.toggle("hidden", currentSessionRole() !== "ADMIN");
+  document.getElementById("userAdd").addEventListener("click", () => openUserForm());
+  const applyUserFilters = () => {
+    const q = document.getElementById("userSearch").value.toLowerCase();
+    const role = document.getElementById("userRoleFilter").value;
+    renderUserTable(users.filter(user =>
+      `${user.name} ${user.email} ${user.role}`.toLowerCase().includes(q) && (!role || user.role === role)
+    ));
+  };
+  document.getElementById("userSearch").addEventListener("input", applyUserFilters);
+  document.getElementById("userRoleFilter").addEventListener("change", applyUserFilters);
+}
+
+function renderUserTable(list) {
+  const tbody = document.getElementById("userTable");
+  if (!tbody) return;
+  tbody.innerHTML = list.map(user => `<tr>
+    <td><div class="db-name"><div class="avatar small">${user.name.split(" ").map(word => word[0]).join("")}</div><div><strong>${user.name}</strong><small>${user.role === "ADMIN" ? "Administrator" : user.role + " account"}</small></div></div></td>
+    <td>${user.email}</td><td><span class="role-badge ${user.role.toLowerCase()}">${user.role}</span></td>
+    <td><span class="status ${user.status === "Active" ? "up" : "down"}">${user.status}</span></td><td>${user.lastLogin}</td>
+    <td><div class="row-actions"><button class="table-action" data-user-edit="${user.id}">Edit</button><button class="table-action danger" data-user-delete="${user.id}">Delete</button></div></td>
+  </tr>`).join("");
+  document.getElementById("userCount").textContent = `Showing ${list.length} of ${users.length} users`;
+  tbody.querySelectorAll("[data-user-edit]").forEach(button => button.addEventListener("click", () => openUserForm(users.find(user => user.id === Number(button.dataset.userEdit)))));
+  tbody.querySelectorAll("[data-user-delete]").forEach(button => button.addEventListener("click", () => {
+    const user = users.find(item => item.id === Number(button.dataset.userDelete));
+    if (user && confirm(`Delete ${user.name}?`)) {
+      users = users.filter(item => item.id !== user.id);
+      recordAudit("DELETE_USER", user.email, "Application account deleted", "warning");
+      renderUsersPage();
+      toast("User deleted");
+    }
+  }));
+}
+
+function recordAudit(action, target, detail, level = "info", actorOverride = null) {
+  const session = JSON.parse(localStorage.getItem(sessionKey) || "{}");
+  const user = users.find(item => item.username === session.username || item.email === session.username);
+  auditLogs.unshift({
+    at:new Date().toLocaleString(),
+    actor:actorOverride || user?.name || "System",
+    action,
+    target,
+    detail,
+    level
+  });
+  auditLogs = auditLogs.slice(0, 100);
+  if (currentNavView === "audit") renderAuditPage();
+}
+
+function renderAuditPage() {
+  const view = document.getElementById("databaseView");
+  view.innerHTML = `${pageHeader("Audit logs", "Administrative activity history · credentials are never included", "", "")}
+    <section class="database-panel">
+      <div class="panel-toolbar"><div class="search-wrap"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><input id="auditSearch" placeholder="Search actor, action, or target..." /></div><select id="auditActionFilter" class="table-filter"><option value="">All actions</option>${[...new Set(auditLogs.map(log => log.action))].map(action => `<option>${action}</option>`).join("")}</select></div>
+      <div class="table-wrap"><table><thead><tr><th>Time</th><th>User</th><th>Action</th><th>Target</th><th>Details</th></tr></thead><tbody id="auditTable"></tbody></table></div>
+      <div class="panel-footer"><span id="auditCount">${auditLogs.length} events · latest first</span><span class="audit-note">Sensitive credentials are excluded from metadata</span></div>
+    </section>`;
+  const applyAuditFilters = () => {
+    const query = document.getElementById("auditSearch").value.toLowerCase();
+    const action = document.getElementById("auditActionFilter").value;
+    renderAuditTable(auditLogs.filter(log =>
+      (!query || `${log.actor} ${log.action} ${log.target} ${log.detail}`.toLowerCase().includes(query)) &&
+      (!action || log.action === action)
+    ));
+  };
+  renderAuditTable(auditLogs);
+  document.getElementById("auditSearch").addEventListener("input", applyAuditFilters);
+  document.getElementById("auditActionFilter").addEventListener("change", applyAuditFilters);
+}
+
+function renderAuditTable(logs) {
+  const tbody = document.getElementById("auditTable");
+  if (!tbody) return;
+  tbody.innerHTML = logs.map(log => `<tr><td>${log.at}</td><td>${log.actor}</td><td><span class="audit-action ${log.level}">${log.action}</span></td><td>${log.target}</td><td>${log.detail}</td></tr>`).join("");
+  const count = document.getElementById("auditCount");
+  if (count) count.textContent = `Showing ${logs.length} of ${auditLogs.length} events · latest first`;
+}
+
+function renderAlertsPage() {
+  updateAlertBadge();
+  const view = document.getElementById("databaseView");
+  view.innerHTML = `${pageHeader("Alerts", "Incidents, notification state, and anti-noise controls", "Add alert rule", "alertRuleAdd")}
+    <section class="database-panel">
+      <div class="alert-summary"><div><strong>${alerts.filter(alert => alert.state === "Firing").length}</strong><span>Firing</span></div><div><strong>${alerts.filter(alert => alert.state === "Acknowledged").length}</strong><span>Acknowledged</span></div><div><strong>${alertRules.filter(rule => rule.enabled).length}</strong><span>Enabled rules</span></div></div>
+      <div class="panel-toolbar"><div class="search-wrap"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><input id="alertSearch" placeholder="Search alerts..." /></div>
+        <div class="toolbar-actions"><select id="severityFilter" class="table-filter"><option value="">All severities</option><option>Critical</option><option>Warning</option><option>Info</option></select><select id="alertDbTypeFilter" class="table-filter"><option value="">All engines</option>${[...new Set(databases.map(db => db.type))].map(type => `<option>${type}</option>`).join("")}</select><select id="stateFilter" class="table-filter"><option value="">All states</option><option>Firing</option><option>Acknowledged</option><option>Silenced</option><option>Resolved</option></select></div>
+      </div>
+      <div class="table-wrap"><table><thead><tr><th>Severity</th><th>Alert</th><th>Database</th><th>Metric</th><th>Time</th><th>State</th><th>Actions</th></tr></thead><tbody id="alertTable"></tbody></table></div>
+      <div class="panel-footer"><span id="alertCount">${alerts.length} alerts</span><div class="row-actions"><button id="manageWindows" class="table-action">Maintenance windows</button><button id="manageRules" class="table-action">Manage alert rules (${alertRules.length})</button></div></div>
+    </section>`;
+  const applyFilters = () => {
+    const q = document.getElementById("alertSearch").value.toLowerCase();
+    const severity = document.getElementById("severityFilter").value;
+    const engine = document.getElementById("alertDbTypeFilter").value;
+    const state = document.getElementById("stateFilter").value;
+    renderAlertTable(alerts.filter(alert =>
+      (!q || `${alert.database} ${alert.title} ${alert.severity} ${alert.message}`.toLowerCase().includes(q)) &&
+      (!severity || alert.severity === severity) &&
+      (!engine || databases.find(db => db.id === alert.databaseId)?.type === engine) &&
+      (!state || alert.state === state)
+    ));
+  };
+  renderAlertTable(alerts);
+  document.getElementById("alertSearch").addEventListener("input", applyFilters);
+  document.getElementById("severityFilter").addEventListener("change", applyFilters);
+  document.getElementById("alertDbTypeFilter").addEventListener("change", applyFilters);
+  document.getElementById("stateFilter").addEventListener("change", applyFilters);
+  document.getElementById("alertRuleAdd").addEventListener("click", () => openAlertRuleForm());
+  document.getElementById("manageRules").addEventListener("click", () => renderAlertRulesPage());
+  document.getElementById("manageWindows").addEventListener("click", () => renderMaintenancePage());
+}
+
+function renderAlertTable(list) {
+  const tbody = document.getElementById("alertTable");
+  if (!tbody) return;
+  tbody.innerHTML = list.map(alert => `<tr>
+    <td><span class="severity ${alert.severity.toLowerCase()}">${alert.severity}</span></td>
+    <td><div class="alert-copy"><strong>${alert.title}</strong><small>${alert.message}</small></div></td>
+    <td><button class="link-button" data-alert-detail="${alert.databaseId}">${alert.database}</button></td>
+    <td><span class="engine-badge">${alert.metric}</span><small class="metric-reading">${alert.value || ""}</small></td><td>${alert.time}</td>
+    <td><span class="state-badge ${alert.state.toLowerCase()}">${alert.state}</span>${alert.silenceUntil ? `<small class="metric-reading">until ${alert.silenceUntil}</small>` : ""}</td>
+    <td><div class="row-actions">${alert.state === "Firing" ? `<button class="table-action" data-ack="${alert.id}">Acknowledge</button><select class="silence-select" data-silence="${alert.id}" aria-label="Silence duration"><option value="">Silence…</option><option value="15">15 min</option><option value="60">1 hour</option><option value="1440">24 hours</option></select>` : ""}<button class="table-action" data-alert-detail="${alert.databaseId}">Details</button></div></td>
+  </tr>`).join("");
+  const count = document.getElementById("alertCount");
+  if (count) count.textContent = `Showing ${list.length} of ${alerts.length} alerts`;
+  tbody.querySelectorAll("[data-ack]").forEach(button => button.addEventListener("click", () => {
+    const alert = alerts.find(item => item.id === Number(button.dataset.ack));
+    if (alert) {
+      alert.state = "Acknowledged";
+      alert.ackBy = "Harys";
+      alert.ackAt = new Date().toISOString();
+      recordAudit("ACKNOWLEDGE_ALERT", alert.database, alert.title, "warning");
+      updateAlertBadge();
+      refreshAlertDatabaseIndicators();
+      renderAlertsPage();
+      toast("Alert acknowledged");
+    }
+  }));
+  tbody.querySelectorAll("[data-silence]").forEach(select => select.addEventListener("change", () => {
+    if (!select.value) return;
+    const alert = alerts.find(item => item.id === Number(select.dataset.silence));
+    if (alert) {
+      const minutes = Number(select.value);
+      const affectedAlerts = alerts.filter(item => item.databaseId === alert.databaseId && item.state === "Firing");
+      const silenceUntil = new Date(Date.now() + minutes * 60000).toLocaleTimeString([], { hour:"2-digit", minute:"2-digit" });
+      affectedAlerts.forEach(item => { item.state = "Silenced"; item.silenceUntil = silenceUntil; });
+      updateAlertBadge();
+      refreshAlertDatabaseIndicators();
+      renderAlertsPage();
+      toast(`Alert silenced for ${minutes === 1440 ? "24 hours" : minutes === 60 ? "1 hour" : "15 minutes"}`);
+      window.setTimeout(() => {
+        affectedAlerts.forEach(item => {
+          if (item.state === "Silenced") { item.state = "Firing"; item.silenceUntil = null; }
+        });
+        updateAlertBadge();
+        refreshAlertDatabaseIndicators();
+        if (!document.getElementById("databaseView").classList.contains("hidden") && document.getElementById("pageTitle").textContent === "Alerts") renderAlertsPage();
+      }, minutes * 60000);
+    }
+  }));
+  tbody.querySelectorAll("[data-alert-detail]").forEach(button => button.addEventListener("click", () => {
+    const db = databases.find(item => item.id === Number(button.dataset.alertDetail));
+    if (db) renderDetailPage(db);
+  }));
+}
+
+function updateAlertBadge() {
+  const badge = document.getElementById("alertBadge");
+  if (!badge) return;
+  const count = alerts.filter(alert => alert.state === "Firing").length;
+  const metric = document.getElementById("activeAlertValue");
+  if (metric) metric.textContent = String(count);
+  badge.textContent = count > 9 ? "9+" : String(count);
+  badge.classList.toggle("hidden", count === 0);
+  const navBadge = document.querySelector('[data-view="alerts"] i');
+  if (navBadge) {
+    navBadge.textContent = String(count);
+    navBadge.classList.toggle("hidden", count === 0);
+  }
+}
+
+function renderAlertRulesPage() {
+  const view = document.getElementById("databaseView");
+  view.innerHTML = `${pageHeader("Alert rules", "Thresholds, recovery hysteresis, and notification cooldowns", "Add rule", "ruleAdd")}
+    <section class="database-panel">
+      <div class="panel-toolbar"><strong>Evaluator rules</strong><button id="backToAlerts" class="table-action">← Back to alerts</button></div>
+      <div class="table-wrap"><table><thead><tr><th>Rule</th><th>Scope</th><th>Metric</th><th>Condition</th><th>Recovery</th><th>Duration</th><th>Cooldown</th><th>Severity</th><th>Enabled</th><th>Actions</th></tr></thead><tbody id="rulesTable"></tbody></table></div>
+      <div class="panel-footer"><span>${alertRules.length} configured rules · state/cooldown tracking shown as demo data</span></div>
+    </section>`;
+  renderAlertRulesTable();
+  document.getElementById("ruleAdd").addEventListener("click", () => openAlertRuleForm());
+  document.getElementById("backToAlerts").addEventListener("click", renderAlertsPage);
+}
+
+function renderAlertRulesTable() {
+  const tbody = document.getElementById("rulesTable");
+  if (!tbody) return;
+  tbody.innerHTML = alertRules.map(rule => `<tr>
+    <td><strong>${rule.name}</strong></td><td>${databases.find(db => db.id === Number(rule.databaseId))?.name || "All databases"}</td><td><span class="engine-badge">${rule.metric}</span></td>
+    <td>${rule.operator} ${rule.threshold}</td><td>${rule.recovery}</td>
+    <td>${rule.duration}s</td><td>${rule.cooldown}s</td>
+    <td><span class="severity ${rule.severity.toLowerCase()}">${rule.severity}</span></td>
+    <td><button class="rule-toggle ${rule.enabled ? "enabled" : ""}" data-rule-toggle="${rule.id}" aria-label="Toggle ${rule.name}">${rule.enabled ? "Enabled" : "Disabled"}</button></td>
+    <td><div class="row-actions"><button class="table-action" data-rule-edit="${rule.id}">Edit</button><button class="table-action danger" data-rule-delete="${rule.id}">Delete</button></div></td>
+  </tr>`).join("");
+  tbody.querySelectorAll("[data-rule-toggle]").forEach(button => button.addEventListener("click", () => {
+    const rule = alertRules.find(item => item.id === Number(button.dataset.ruleToggle));
+    if (rule) {
+      rule.enabled = !rule.enabled;
+      recordAudit("TOGGLE_ALERT_RULE", rule.name, rule.enabled ? "Rule enabled" : "Rule disabled");
+    }
+    renderAlertRulesTable();
+  }));
+  tbody.querySelectorAll("[data-rule-edit]").forEach(button => button.addEventListener("click", () => openAlertRuleForm(alertRules.find(item => item.id === Number(button.dataset.ruleEdit)))));
+  tbody.querySelectorAll("[data-rule-delete]").forEach(button => button.addEventListener("click", () => {
+    if (confirm("Delete this alert rule?")) {
+      const rule = alertRules.find(item => item.id === Number(button.dataset.ruleDelete));
+      if (rule) recordAudit("DELETE_ALERT_RULE", rule.name, "Alert rule deleted", "warning");
+      alertRules = alertRules.filter(item => item.id !== Number(button.dataset.ruleDelete));
+      renderAlertRulesTable();
+      toast("Alert rule deleted");
+    }
+  }));
+}
+
+function renderMaintenancePage() {
+  const view = document.getElementById("databaseView");
+  view.innerHTML = `${pageHeader("Maintenance windows", "Mute alert notifications during planned database work", "Schedule maintenance", "maintenanceAdd")}
+    <section class="database-panel">
+      <div class="panel-toolbar"><strong>Planned maintenance</strong><button id="maintenanceBack" class="table-action">← Back to alerts</button></div>
+      <div class="table-wrap"><table><thead><tr><th>Database</th><th>Reason</th><th>Starts</th><th>Ends</th><th>Status</th><th>Actions</th></tr></thead><tbody id="maintenanceTable"></tbody></table></div>
+      <div class="panel-footer"><span>${maintenanceWindows.length} scheduled windows · alert evaluation is demo-only</span></div>
+    </section>`;
+  renderMaintenanceTable();
+  document.getElementById("maintenanceAdd").addEventListener("click", () => openMaintenanceForm());
+  document.getElementById("maintenanceBack").addEventListener("click", renderAlertsPage);
+}
+
+function renderMaintenanceTable() {
+  const tbody = document.getElementById("maintenanceTable");
+  if (!tbody) return;
+  tbody.innerHTML = maintenanceWindows.map(windowItem => {
+    const db = databases.find(item => item.id === windowItem.databaseId);
+    return `<tr><td>${db?.name || "All databases"}</td><td>${windowItem.reason}</td><td>${new Date(windowItem.startsAt).toLocaleString()}</td><td>${new Date(windowItem.endsAt).toLocaleString()}</td><td><span class="state-badge acknowledged">Scheduled</span></td><td><button class="table-action danger" data-window-delete="${windowItem.id}">Cancel</button></td></tr>`;
+  }).join("");
+  tbody.querySelectorAll("[data-window-delete]").forEach(button => button.addEventListener("click", () => {
+    const windowItem = maintenanceWindows.find(item => item.id === Number(button.dataset.windowDelete));
+    maintenanceWindows = maintenanceWindows.filter(item => item.id !== Number(button.dataset.windowDelete));
+    if (windowItem) recordAudit("CANCEL_MAINTENANCE", windowItem.reason, "Maintenance window cancelled", "warning");
+    renderMaintenanceTable();
+    toast("Maintenance window cancelled");
+  }));
+}
+
+function openMaintenanceForm() {
+  const defaultStart = new Date(Date.now() + 3600000);
+  const defaultEnd = new Date(defaultStart.getTime() + 3600000);
+  const toLocal = date => new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0,16);
+  modal.innerHTML = `
+    <div class="modal-header"><div><h2>Schedule maintenance</h2></div><button class="modal-close">×</button></div>
+    <div class="form-body">
+      <div class="form-field full"><label>Database</label><select id="maintenanceDb"><option value="">All databases</option>${databases.map(db => `<option value="${db.id}">${db.name}</option>`).join("")}</select></div>
+      <div class="form-field full"><label>Reason</label><input id="maintenanceReason" placeholder="Planned patching or maintenance"></div>
+      <div class="form-field"><label>Starts at</label><input id="maintenanceStart" type="datetime-local" value="${toLocal(defaultStart)}"></div>
+      <div class="form-field"><label>Ends at</label><input id="maintenanceEnd" type="datetime-local" value="${toLocal(defaultEnd)}"></div>
+    </div>
+    <div class="modal-footer"><button class="cancel">Cancel</button><button class="save">Schedule window</button></div>`;
+  backdrop.classList.remove("hidden");
+  modal.querySelector(".modal-close").addEventListener("click", closeModal);
+  modal.querySelector(".cancel").addEventListener("click", closeModal);
+  modal.querySelector(".save").addEventListener("click", () => {
+    const startsAt = modal.querySelector("#maintenanceStart").value;
+    const endsAt = modal.querySelector("#maintenanceEnd").value;
+    const reason = modal.querySelector("#maintenanceReason").value.trim();
+    if (!reason) { toast("Maintenance reason is required"); return; }
+    if (!startsAt || !endsAt || new Date(endsAt) <= new Date(startsAt)) { toast("End time must be later than start time"); return; }
+    maintenanceWindows.unshift({ id:Date.now(), databaseId:Number(modal.querySelector("#maintenanceDb").value) || null, reason, startsAt, endsAt });
+    recordAudit("SCHEDULE_MAINTENANCE", reason, "Alert mute window scheduled", "warning");
+    closeModal();
+    renderMaintenancePage();
+    toast("Maintenance window scheduled (demo only)");
+  });
+}
+
+function openAlertRuleForm(rule = null) {
+  const isEdit = Boolean(rule);
+  modal.innerHTML = `
+    <div class="modal-header"><div><h2>${isEdit ? "Edit alert rule" : "Create alert rule"}</h2></div><button class="modal-close">×</button></div>
+    <div class="form-body">
+      <div class="form-field full"><label>Rule name</label><input id="ruleName" value="${rule?.name || ""}" placeholder="High CPU utilization"></div>
+      <div class="form-field full"><label>Database scope</label><select id="ruleDatabase"><option value="">All databases</option>${databases.map(db => `<option value="${db.id}" ${Number(rule?.databaseId) === db.id ? "selected" : ""}>${db.name} (${db.type})</option>`).join("")}</select></div>
+      <div class="form-field"><label>Metric</label><select id="ruleMetric">${["cpu_pct","mem_pct","disk_pct","active_locks","slow_query_count","db_down","tps_drop"].map(metric => `<option ${rule?.metric === metric ? "selected" : ""}>${metric}</option>`).join("")}</select></div>
+      <div class="form-field"><label>Severity</label><select id="ruleSeverity">${["Warning","Critical"].map(severity => `<option ${rule?.severity === severity ? "selected" : ""}>${severity}</option>`).join("")}</select></div>
+      <div class="form-field"><label>Operator</label><select id="ruleOperator">${[">",">=","<","<=","=="].map(operator => `<option ${rule?.operator === operator ? "selected" : ""}>${operator}</option>`).join("")}</select></div>
+      <div class="form-field"><label>Threshold</label><input id="ruleThreshold" value="${rule?.threshold ?? 85}" type="number"></div>
+      <div class="form-field"><label>Recovery threshold</label><input id="ruleRecovery" value="${rule?.recovery ?? 75}" type="number"><small>Hysteresis prevents alert flapping</small></div>
+      <div class="form-field"><label>Must breach for (seconds)</label><input id="ruleDuration" value="${rule?.duration ?? 180}" type="number" min="0"></div>
+      <div class="form-field"><label>Notification cooldown (seconds)</label><input id="ruleCooldown" value="${rule?.cooldown ?? 900}" type="number" min="0"></div>
+      <label class="check-row full"><input id="ruleEnabled" type="checkbox" ${rule?.enabled === false ? "" : "checked"}><span><strong>Enable rule</strong><small>Evaluate on incoming metric snapshots</small></span></label>
+      <div class="form-field full"><label>Notification channels</label><div class="channel-options">${["email","slack","telegram","webhook"].map(channel => `<label><input type="checkbox" name="ruleChannel" value="${channel}" ${rule?.channels?.includes(channel) ? "checked" : ""}><span>${channel}</span></label>`).join("")}</div></div>
+    </div>
+    <div class="modal-footer"><button class="cancel">Cancel</button><button class="save">${isEdit ? "Save rule" : "Create rule"}</button></div>`;
+  backdrop.classList.remove("hidden");
+  modal.querySelector(".modal-close").addEventListener("click", closeModal);
+  modal.querySelector(".cancel").addEventListener("click", closeModal);
+  const metricSelect = modal.querySelector("#ruleMetric");
+  const thresholdInput = modal.querySelector("#ruleThreshold");
+  const recoveryInput = modal.querySelector("#ruleRecovery");
+  function updateRuleMetricFields() {
+    const isDownMetric = metricSelect.value === "db_down";
+    thresholdInput.type = isDownMetric ? "text" : "number";
+    recoveryInput.type = isDownMetric ? "text" : "number";
+    if (isDownMetric) {
+      thresholdInput.value = "DOWN";
+      recoveryInput.value = "UP";
+      modal.querySelector("#ruleOperator").value = "==";
+    } else if (thresholdInput.value === "DOWN" || thresholdInput.value === "UP") {
+      thresholdInput.value = "85";
+      recoveryInput.value = "75";
+      modal.querySelector("#ruleOperator").value = ">";
+    }
+  }
+  metricSelect.addEventListener("change", updateRuleMetricFields);
+  updateRuleMetricFields();
+  modal.querySelector(".save").addEventListener("click", () => {
+    const name = modal.querySelector("#ruleName").value.trim();
+    const duration = Number(modal.querySelector("#ruleDuration").value);
+    const cooldown = Number(modal.querySelector("#ruleCooldown").value);
+    if (!name) { toast("Rule name is required"); return; }
+    if (!Number.isFinite(duration) || duration < 0 || !Number.isFinite(cooldown) || cooldown < 0) { toast("Duration and cooldown must be zero or more"); return; }
+    if (metricSelect.value !== "db_down") {
+      const threshold = Number(thresholdInput.value);
+      const recovery = Number(recoveryInput.value);
+      const operator = modal.querySelector("#ruleOperator").value;
+      if (!Number.isFinite(threshold) || !Number.isFinite(recovery)) { toast("Threshold and recovery must be numeric"); return; }
+      if ((operator === ">" || operator === ">=") && recovery >= threshold) { toast("Recovery threshold must be below the firing threshold"); return; }
+      if ((operator === "<" || operator === "<=") && recovery <= threshold) { toast("Recovery threshold must be above the firing threshold"); return; }
+    }
+    const data = {
+      name, metric:modal.querySelector("#ruleMetric").value, severity:modal.querySelector("#ruleSeverity").value,
+      operator:modal.querySelector("#ruleOperator").value, threshold:modal.querySelector("#ruleThreshold").value,
+      recovery:modal.querySelector("#ruleRecovery").value, duration, cooldown, enabled:modal.querySelector("#ruleEnabled").checked,
+      channels:[...modal.querySelectorAll('input[name="ruleChannel"]:checked')].map(input => input.value),
+      databaseId:Number(modal.querySelector("#ruleDatabase").value) || null
+    };
+    if (isEdit) Object.assign(rule, data);
+    else alertRules.unshift({ id:Date.now(), ...data });
+    recordAudit(isEdit ? "UPDATE_ALERT_RULE" : "CREATE_ALERT_RULE", name, "Alert rule configuration saved");
+    closeModal();
+    renderAlertRulesPage();
+    toast(isEdit ? "Alert rule updated" : "Alert rule created");
+  });
+}
+
+function renderSettingsPage() {
+  const view = document.getElementById("databaseView");
+  view.innerHTML = `${pageHeader("System settings", "Configure collection, retention, and notifications", "", "")}
+    <section class="settings-grid">
+      <form class="settings-card" id="collectorSettings">
+        <h2>Collector configuration</h2>
+        <div class="form-field"><label>Poll interval</label><select><option>60 seconds</option><option>30 seconds</option><option>5 minutes</option></select></div>
+        <div class="form-field"><label>Connection timeout</label><input type="number" value="5000"><small>Milliseconds</small></div>
+        <div class="form-field"><label>Query timeout</label><input type="number" value="8000"><small>Milliseconds</small></div>
+        <div class="form-field"><label>Raw metric retention</label><input type="number" value="90"><small>Days · older metrics are downsampled</small></div>
+        <div class="form-field"><label>Historical rollup</label><select><option>1m → 5m → 1h → 1d</option><option>Keep raw metrics only</option></select></div>
+        <button type="submit" class="primary-button">Save collector settings</button>
+      </form>
+      <form class="settings-card" id="notificationSettings">
+        <h2>Notifications</h2>
+        <label class="check-row"><input type="checkbox" checked><span><strong>Email alerts</strong><small>Send alerts to administrators</small></span></label>
+        <label class="check-row"><input type="checkbox" checked><span><strong>Slack notifications</strong><small>Post critical alerts to #database-alerts</small></span></label>
+        <label class="check-row"><input type="checkbox"><span><strong>Telegram</strong><small>Send notifications to a bot chat</small></span></label>
+        <label class="check-row"><input type="checkbox"><span><strong>Webhook</strong><small>Deliver alert events to an HTTPS endpoint</small></span></label>
+        <div class="form-field"><label>Webhook URL</label><input type="url" placeholder="https://example.com/alerts"></div>
+        <div class="form-field"><label>Retry policy</label><select><option>Exponential backoff · 5 attempts</option><option>3 attempts</option></select></div>
+        <button type="submit" class="primary-button">Save notification settings</button>
+      </form>
+    </section>`;
+  document.getElementById("collectorSettings").addEventListener("submit", event => { event.preventDefault(); recordAudit("UPDATE_SETTINGS", "Collector", "Collection and retention settings updated"); toast("Collector settings saved"); });
+  document.getElementById("notificationSettings").addEventListener("submit", event => { event.preventDefault(); recordAudit("UPDATE_SETTINGS", "Notifications", "Notification preferences updated"); toast("Notification settings saved (demo only; no external delivery configured)"); });
+}
+
+const backdrop = document.getElementById("modalBackdrop");
+const modal = document.getElementById("databaseModal");
+function closeModal() { backdrop.classList.add("hidden"); }
+backdrop.addEventListener("click", event => { if (event.target === backdrop) closeModal(); });
+window.addEventListener("popstate", () => {
+  const route = window.location.pathname.match(/^\/databases\/(\d+)\/metrics$/);
+  const routeDb = route && databases.find(item => item.id === Number(route[1]));
+  if (routeDb && !app.classList.contains("hidden")) {
+    const params = new URLSearchParams(window.location.search);
+    const range = params.get("range");
+    if (range && ["1m","15m","1h","24h","7d","30d","90d"].includes(range)) selectedMetricRange = range;
+    else if (params.has("from") && params.has("to")) selectedMetricRange = "custom";
+    renderDetailPage(routeDb, false);
+    return;
+  }
+  const detailView = document.getElementById("detailView");
+  if (!detailView.classList.contains("hidden")) {
+    detailView.classList.add("hidden");
+    if (detailReturnView === "dashboard") document.getElementById("dashboardView").classList.remove("hidden");
+    else {
+      document.getElementById("databaseView").classList.remove("hidden");
+      if (detailReturnView === "databases") renderDatabasesPage();
+      if (detailReturnView === "alerts") renderAlertsPage();
+    }
+  }
+});
+
+function openProfileModal() {
+  const session = JSON.parse(localStorage.getItem(sessionKey) || "{}");
+  const user = users.find(item => item.username === session.username || item.email === session.username) || users[0];
+  modal.innerHTML = `
+    <div class="modal-header"><div><h2>My profile</h2></div><button class="modal-close">×</button></div>
+    <div class="form-body">
+      <div class="form-field full"><label>Full name</label><input value="${user.name}" readonly></div>
+      <div class="form-field"><label>Username</label><input value="${user.username || ""}" readonly></div>
+      <div class="form-field"><label>Role</label><input value="${user.role}" readonly></div>
+      <div class="form-field full"><label>Email</label><input value="${user.email}" readonly></div>
+    </div>
+    <div class="modal-footer"><button class="save">Close</button></div>`;
+  backdrop.classList.remove("hidden");
+  modal.querySelector(".modal-close").addEventListener("click", closeModal);
+  modal.querySelector(".save").addEventListener("click", closeModal);
+}
+
+function openDetail(id) {
+  const db = databases.find(item => item.id === id);
+  if (!db) return;
+  modal.innerHTML = `
+    <div class="modal-header"><div>${dbIcons[db.type] || dbIcons.MYSQL}<h2>${db.name}</h2></div><button class="modal-close">×</button></div>
+    <div class="detail-grid">
+      <div class="detail-stat"><span>CPU usage</span><strong>${db.status === "DOWN" ? "0" : "38"}%</strong></div>
+      <div class="detail-stat"><span>Memory</span><strong>${db.status === "DOWN" ? "0" : "62"}%</strong></div>
+      <div class="detail-stat"><span>Disk usage</span><strong>${db.status === "DOWN" ? "0" : "71"}%</strong></div>
+      <div class="detail-stat"><span>Active conns</span><strong>${db.connections}</strong></div>
+      <div class="detail-stat"><span>Slow queries</span><strong>${db.status === "DOWN" ? "0" : "12"}</strong></div>
+      <div class="detail-stat"><span>Locking</span><strong>${db.status === "DOWN" ? "0" : "2"}</strong></div>
+      <div class="detail-stat"><span>QPS</span><strong>${db.tps}</strong></div>
+      <div class="detail-stat"><span>Last seen</span><strong class="last-seen">${db.status === "DOWN" ? "Unavailable" : "Just now"}</strong></div>
+    </div>
+    <div class="detail-chart"><svg viewBox="0 0 500 130" preserveAspectRatio="none"><defs><linearGradient id="chartFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#55a282" stop-opacity=".25"/><stop offset="1" stop-color="#55a282" stop-opacity="0"/></linearGradient></defs><path d="M0 102 C35 94,55 98,82 82 S135 88,160 65 S210 74,238 52 S285 58,310 39 S365 48,390 28 S445 36,500 18 L500 130 L0 130Z" fill="url(#chartFill)"/><path d="M0 102 C35 94,55 98,82 82 S135 88,160 65 S210 74,238 52 S285 58,310 39 S365 48,390 28 S445 36,500 18" fill="none" stroke="#43866a" stroke-width="2"/></svg></div>
+    <div class="modal-footer"><button class="cancel">Edit database</button><button class="save">Open more detail →</button></div>`;
+  backdrop.classList.remove("hidden");
+  modal.querySelector(".modal-close").addEventListener("click", closeModal);
+  modal.querySelector(".cancel").classList.toggle("hidden", !["ADMIN","DBA"].includes(currentSessionRole()));
+  modal.querySelector(".cancel").addEventListener("click", () => openDatabaseForm(db));
+  modal.querySelector(".save").addEventListener("click", () => { closeModal(); renderDetailPage(db); });
+}
+
+function renderDetailPage(db, navigate = true) {
+  detailReturnView = currentNavView;
+  if (navigate) history.pushState({ detailId:db.id }, "", `/databases/${db.id}/metrics?range=1h`);
+  document.getElementById("dashboardView").classList.add("hidden");
+  document.getElementById("databaseView").classList.add("hidden");
+  const view = document.getElementById("detailView");
+  view.classList.remove("hidden");
+  document.getElementById("pageTitle").textContent = db.name;
+  const metricRangeLabel = selectedMetricRange === "custom" ? "Custom date range" : `Last ${selectedMetricRange}`;
+  view.innerHTML = `
+    <div class="detail-heading">
+      <button class="back-button" id="detailBack">← Back</button>
+      <div class="detail-title"><div class="db-logo">${dbIcons[db.type] || dbIcons.MYSQL}</div><div><h1>${db.name}</h1><p>${db.host}:${db.port} · ${db.type} · ${db.dbName}</p></div></div>
+      <button class="primary-button" id="detailEdit">Edit database</button>
+    </div>
+    <div class="detail-toolbar">
+      <div class="range-tabs">${["1m","15m","1h","24h","7d","30d","90d"].map(range => `<button class="${selectedMetricRange === range ? "active" : ""}" data-range="${range}">${range}</button>`).join("")}<button data-range="custom" class="${selectedMetricRange === "custom" ? "active" : ""}">Custom</button></div>
+      <button class="filter-button" id="detailRefresh">↻ Refresh</button>
+    </div>
+    <div class="custom-range-bar ${selectedMetricRange === "custom" ? "" : "hidden"}" id="customRangeBar"><label>From <input id="rangeFrom" type="datetime-local"></label><label>To <input id="rangeTo" type="datetime-local"></label><button id="applyCustomRange" class="primary-button">Apply range</button></div>
+    <section class="detail-metrics">
+      <article><span>CPU usage</span><strong>${db.status === "DOWN" ? "0" : "38"}%</strong><small>${metricRangeLabel}</small></article>
+      <article><span>Memory usage</span><strong>${db.status === "DOWN" ? "0" : "62"}%</strong><small>${metricRangeLabel}</small></article>
+      <article><span>Active connections</span><strong>${db.connections}</strong><small>${db.status}</small></article>
+      <article><span>TPS</span><strong>${db.tps}</strong><small>Transactions/sec</small></article>
+    </section>
+    <section class="detail-charts">
+      <article class="detail-chart-card"><div class="chart-card-heading"><div><strong>CPU & memory</strong><small>Resource utilization</small></div><span class="sample-label">Sample</span></div>${largeChart()}</article>
+      <article class="detail-chart-card"><div class="chart-card-heading"><div><strong>Transactions & queries</strong><small>Throughput</small></div><span class="sample-label">Sample</span></div>${largeChart(true)}</article>
+    </section>
+    ${db.type === "ORACLE" ? `<section class="oracle-observability">
+      <article class="database-panel"><div class="panel-toolbar"><strong>Oracle instance health</strong><span class="status ${db.status.toLowerCase()}">${db.status}</span></div><div class="oracle-health-grid">
+        <div><small>Version</small><strong>19c Enterprise</strong></div><div><small>Database role</small><strong>PRIMARY</strong></div><div><small>Uptime</small><strong>24d 08h</strong></div>
+        <div><small>Active / inactive sessions</small><strong>85 / 42</strong></div><div><small>SGA allocated</small><strong>6.2 GB</strong></div><div><small>PGA in use</small><strong>1.4 GB</strong></div>
+        <div><small>Buffer cache hit</small><strong>98.7%</strong></div><div><small>Data Guard transport lag</small><strong>0 sec</strong></div><div><small>Data Guard apply lag</small><strong>0 sec</strong></div>
+      </div></article>
+      <article class="database-panel"><div class="panel-toolbar"><strong>Tablespace & recovery area</strong><span class="trend warning">Monitor capacity</span></div><div class="table-wrap"><table><thead><tr><th>Storage</th><th>Used</th><th>Capacity</th><th>Utilization</th></tr></thead><tbody>
+        <tr><td>USERS</td><td>42 GB</td><td>80 GB</td><td><span class="status up">52%</span></td></tr><tr><td>TEMP</td><td>18 GB</td><td>24 GB</td><td><span class="status degraded">75%</span></td></tr><tr><td>FRA</td><td>310 GB</td><td>500 GB</td><td><span class="status up">62%</span></td></tr>
+      </tbody></table></div></article>
+      <article class="database-panel oracle-waits"><div class="panel-toolbar"><strong>Top wait events</strong><small>Recent instance waits</small></div><div class="table-wrap"><table><thead><tr><th>Wait event</th><th>Waits</th><th>Total time</th></tr></thead><tbody><tr><td>db file sequential read</td><td>1,284</td><td>18.2 sec</td></tr><tr><td>log file sync</td><td>382</td><td>4.7 sec</td></tr><tr><td>enq: TX - row lock contention</td><td>12</td><td>1.3 sec</td></tr></tbody></table></div></article>
+    </section>` : ""}
+    <section class="detail-lists">
+      <article class="database-panel"><div class="panel-toolbar"><strong>Slow queries</strong><button class="filter-button">View all</button></div><div class="table-wrap"><table><thead><tr><th>Query digest</th><th>Duration</th><th>Client</th></tr></thead><tbody>
+        <tr><td><code>SELECT * FROM payments WHERE...</code></td><td>2,840 ms</td><td>10.0.8.42</td></tr>
+        <tr><td><code>UPDATE inventory SET stock...</code></td><td>1,920 ms</td><td>10.0.8.15</td></tr>
+        <tr><td><code>SELECT COUNT(*) FROM sessions...</code></td><td>1,480 ms</td><td>10.0.8.71</td></tr>
+      </tbody></table></div></article>
+      <article class="database-panel"><div class="panel-toolbar"><strong>Locking sessions</strong><button class="filter-button">View all</button></div><div class="table-wrap"><table><thead><tr><th>Blocked PID</th><th>Blocking PID</th><th>Wait</th></tr></thead><tbody>
+        <tr><td>8412</td><td>7291</td><td>4.8 sec</td></tr><tr><td>8550</td><td>7291</td><td>2.1 sec</td></tr><tr><td>—</td><td>—</td><td>No active locks</td></tr>
+      </tbody></table></div></article>
+    </section>`;
+  const rangeQuery = new URLSearchParams(window.location.search);
+  if (rangeQuery.has("from")) view.querySelector("#rangeFrom").value = rangeQuery.get("from");
+  if (rangeQuery.has("to")) view.querySelector("#rangeTo").value = rangeQuery.get("to");
+  view.querySelector("#detailBack").addEventListener("click", () => {
+    view.classList.add("hidden");
+    if (detailReturnView === "dashboard") document.getElementById("dashboardView").classList.remove("hidden");
+    else {
+      document.getElementById("databaseView").classList.remove("hidden");
+      if (detailReturnView === "databases") renderDatabasesPage();
+      if (detailReturnView === "alerts") renderAlertsPage();
+    }
+    document.getElementById("pageTitle").textContent = detailReturnView === "dashboard" ? "Overview" : detailReturnView.charAt(0).toUpperCase() + detailReturnView.slice(1);
+    history.pushState({ view:detailReturnView }, "", "/");
+    currentNavView = detailReturnView;
+  });
+  view.querySelector("#detailEdit").classList.toggle("hidden", !["ADMIN","DBA"].includes(currentSessionRole()));
+  view.querySelector("#detailEdit").addEventListener("click", () => openDatabaseForm(db));
+  view.querySelectorAll("[data-range]").forEach(button => button.addEventListener("click", () => {
+    if (button.dataset.range === "custom") {
+      selectedMetricRange = "custom";
+      view.querySelector("#customRangeBar").classList.remove("hidden");
+      view.querySelectorAll("[data-range]").forEach(item => item.classList.remove("active"));
+      button.classList.add("active");
+      return;
+    }
+    selectedMetricRange = button.dataset.range;
+    view.querySelectorAll("[data-range]").forEach(item => item.classList.remove("active"));
+    button.classList.add("active");
+    history.replaceState({ detailId:db.id }, "", `/databases/${db.id}/metrics?range=${selectedMetricRange}`);
+    toast(`Time range changed to ${selectedMetricRange}`);
+  }));
+  view.querySelector("#applyCustomRange").addEventListener("click", () => {
+    const from = view.querySelector("#rangeFrom").value;
+    const to = view.querySelector("#rangeTo").value;
+    if (!from || !to || new Date(to) <= new Date(from)) { toast("Choose a valid custom date range"); return; }
+    selectedMetricRange = "custom";
+    history.replaceState({ detailId:db.id }, "", `/databases/${db.id}/metrics?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
+    toast("Custom range applied to the charts");
+  });
+  view.querySelector("#detailRefresh").addEventListener("click", () => toast("Metrics refreshed"));
+}
+
+function largeChart(blue = false) {
+  const color = blue ? "#557baf" : "#43866a";
+  return `<svg viewBox="0 0 700 210" preserveAspectRatio="none"><defs><linearGradient id="detailFill${blue}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${color}" stop-opacity=".18"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient></defs><g stroke="#edf0ee" stroke-width="1"><path d="M0 40h700M0 80h700M0 120h700M0 160h700M0 200h700"/></g><path d="M0 170 C60 155,90 168,145 132 S220 145,275 108 S350 118,410 82 S500 96,555 58 S640 72,700 38 L700 210 L0 210Z" fill="url(#detailFill${blue})"/><path d="M0 170 C60 155,90 168,145 132 S220 145,275 108 S350 118,410 82 S500 96,555 58 S640 72,700 38" fill="none" stroke="${color}" stroke-width="3"/></svg>`;
+}
+
+function openDatabaseForm(db = null) {
+  const isEdit = Boolean(db);
+  modal.innerHTML = `
+    <div class="modal-header"><div><h2>${isEdit ? "Edit database" : "Add database"}</h2></div><button class="modal-close">×</button></div>
+    <div class="form-body">
+      <div class="form-field full"><label>Database name</label><input id="formName" value="${db ? db.name : ""}" placeholder="e.g. production-postgres"></div>
+      <div class="form-field"><label>Database type</label><select id="formType">${["POSTGRES","SQLSERVER","REDIS","MONGODB","ORACLE","MYSQL"].map(type => `<option ${db && db.type === type ? "selected" : ""}>${type}</option>`).join("")}</select></div>
+      <div class="form-field"><label>Host / endpoint</label><input id="formHost" value="${db ? db.host : ""}" placeholder="10.0.0.10"></div>
+      <div class="form-field"><label>Port</label><input id="formPort" value="${db ? db.port : "5432"}" type="number"></div>
+      <label class="check-row full"><input id="databaseSaas" type="checkbox" ${db?.isSaas ? "checked" : ""}><span><strong>Cloud / SaaS instance</strong><small>Hosted database service</small></span></label>
+      <label class="check-row full"><input id="databaseActive" type="checkbox" ${db?.isActive === false ? "" : "checked"}><span><strong>Active monitoring</strong><small>Include in collector polling</small></span></label>
+      <div id="engineFields" class="form-field full"></div>
+      <div class="form-field"><label>Username</label><input id="formUsername" placeholder="monitor_user"></div>
+      <div class="form-field"><label>Password</label><input id="formPassword" type="password" placeholder="${isEdit ? "•••••••• (stored)" : "Enter password"}"></div>
+      <div class="form-field full"><label>Connection notes</label><textarea id="formNotes" placeholder="Optional configuration notes"></textarea></div>
+    </div>
+    <div class="modal-footer"><button class="cancel">Cancel</button><button id="testDatabaseConnection" class="cancel">Test connection (demo)</button><button class="save" disabled>Save database</button></div>`;
+  backdrop.classList.remove("hidden");
+  modal.querySelector(".modal-close").addEventListener("click", closeModal);
+  modal.querySelector(".cancel").addEventListener("click", closeModal);
+  const type = modal.querySelector("#formType");
+  const engineFields = modal.querySelector("#engineFields");
+  function updateEngineFields() {
+    const selected = type.value;
+    const ports = { POSTGRES:5432, SQLSERVER:1433, REDIS:6379, MONGODB:27017, ORACLE:1521, MYSQL:3306 };
+    modal.querySelector("#formPort").value = db && db.type === selected ? db.port : ports[selected];
+    let fields = "";
+    if (selected === "ORACLE") {
+      const config = db?.type === selected ? db.config || {} : {};
+      fields = `<div class="form-grid oracle-form-grid">
+        <div class="form-field"><label>Deployment</label><select id="oracleDeployment"><option value="on_premise" ${config.deployment === "on_premise" ? "selected" : ""}>Self-hosted / On-premise</option><option value="oci" ${config.deployment === "oci" ? "selected" : ""}>Oracle Cloud / OCI</option><option value="rds" ${config.deployment === "rds" ? "selected" : ""}>Amazon RDS</option></select></div>
+        <div class="form-field"><label>Identifier type</label><select id="oracleIdentifier"><option value="service_name" ${config.identifier !== "sid" ? "selected" : ""}>Service name</option><option value="sid" ${config.identifier === "sid" ? "selected" : ""}>SID (legacy)</option></select></div>
+        <div class="form-field"><label id="oracleIdentifierLabel">${config.identifier === "sid" ? "SID" : "Service name"}</label><input id="oracleIdentifierValue" value="${db?.type === selected ? db.dbName : ""}" placeholder="${config.identifier === "sid" ? "ORCL" : "orclpdb1.prod.internal"}"></div>
+        <div class="form-field"><label>TNS alias (optional)</label><input id="oracleTns" value="${config.tns || ""}" placeholder="Optional alias"></div>
+        <div class="form-field"><label>Protocol</label><select id="oracleProtocol"><option value="tcp" ${config.protocol !== "tcps" ? "selected" : ""}>TCP</option><option value="tcps" ${config.protocol === "tcps" ? "selected" : ""}>TCPS (TLS)</option></select></div>
+        <label class="check-row"><input id="oracleSysdba" type="checkbox" ${config.sysdba ? "checked" : ""}><span><strong>Connect as SYSDBA</strong><small>Elevated Oracle privilege</small></span></label>
+        <label class="check-row"><input id="oracleCollectSql" type="checkbox" ${config.collectSlowSql === false ? "" : "checked"}><span><strong>Collect top slow SQL</strong><small>Top ${config.slowSqlLimit || 20} queries per poll</small></span></label>
+        <div class="form-field"><label>Slow SQL limit</label><input id="oracleSlowLimit" type="number" min="1" max="100" value="${config.slowSqlLimit || 20}"></div>
+        <label class="check-row"><input id="oracleCollectLocks" type="checkbox" ${config.collectLocks === false ? "" : "checked"}><span><strong>Collect locking tree</strong><small>Capture blocking sessions</small></span></label>
+        <div class="form-field"><label>Polling interval</label><select id="oraclePoll"><option value="60" ${config.pollInterval === 30 ? "" : "selected"}>60 seconds</option><option value="30" ${config.pollInterval === 30 ? "selected" : ""}>30 seconds</option></select></div>
+        <div class="form-field oracle-wallet ${config.protocol === "tcps" ? "" : "hidden"}"><label>Wallet / CA certificate (PEM)</label><textarea id="oracleWallet" placeholder="Paste wallet or CA PEM for TCPS">${config.hasWallet ? "•••••••• (stored — leave blank to keep)" : ""}</textarea></div>
+      </div>`;
+    } else if (selected === "REDIS") {
+      fields = `<div class="form-grid"><div class="form-field"><label>Redis DB index</label><input id="redisIndex" type="number" min="0" max="15" value="${db?.type === selected ? db.dbName.replace("db-","") : "0"}"></div><label class="check-row"><input type="checkbox"><span><strong>Enable TLS</strong><small>Use a secure Redis connection</small></span></label></div>`;
+    } else if (selected === "MONGODB") {
+      fields = `<div class="form-grid"><div class="form-field"><label>Database name</label><input id="mongoDbName" value="${db?.type === selected ? db.dbName : ""}" placeholder="analytics"></div><div class="form-field"><label>Auth source</label><input value="admin"></div><label class="check-row"><input type="checkbox"><span><strong>Use SRV</strong><small>mongodb+srv:// connection</small></span></label></div>`;
+    } else if (selected === "SQLSERVER") {
+      fields = `<div class="form-grid"><div class="form-field"><label>Database name</label><input id="sqlDbName" value="${db?.type === selected ? db.dbName : ""}" placeholder="ERP_PROD"></div><div class="form-field"><label>Instance name</label><input placeholder="Optional"></div><label class="check-row"><input type="checkbox"><span><strong>Trust server certificate</strong><small>Allow local development certificates</small></span></label></div>`;
+    } else {
+      fields = `<div class="form-grid"><div class="form-field"><label>${selected === "POSTGRES" ? "Database name" : "Schema / database"}</label><input id="standardDbName" value="${db?.type === selected ? db.dbName : ""}" placeholder="production"></div><div class="form-field"><label>SSL mode</label><select><option>disable</option><option>require</option><option>verify-full</option></select></div></div>`;
+    }
+    engineFields.innerHTML = fields;
+    engineFields.querySelectorAll("input, select, textarea").forEach(field => {
+      field.addEventListener("input", () => { modal.querySelector(".save").disabled = true; });
+      field.addEventListener("change", () => { modal.querySelector(".save").disabled = true; });
+    });
+    if (selected === "ORACLE") {
+      const identifier = modal.querySelector("#oracleIdentifier");
+      const protocol = modal.querySelector("#oracleProtocol");
+      const deployment = modal.querySelector("#oracleDeployment");
+      const port = modal.querySelector("#formPort");
+      const label = modal.querySelector("#oracleIdentifierLabel");
+      identifier.addEventListener("change", () => {
+        label.textContent = identifier.value === "sid" ? "SID" : "Service name";
+        modal.querySelector("#oracleIdentifierValue").placeholder = identifier.value === "sid" ? "ORCL" : "orclpdb1.prod.internal";
+      });
+      protocol.addEventListener("change", () => {
+        const isTls = protocol.value === "tcps";
+        modal.querySelector(".oracle-wallet").classList.toggle("hidden", !isTls);
+        if (isTls && Number(port.value) === 1521) port.value = 2484;
+        if (!isTls && Number(port.value) === 2484) port.value = 1521;
+      });
+      deployment.addEventListener("change", () => {
+        const isCloud = deployment.value !== "on_premise";
+        modal.querySelector("#databaseSaas").checked = isCloud;
+        if (isCloud) {
+          protocol.value = "tcps";
+          if (Number(port.value) === 1521) port.value = 2484;
+          modal.querySelector(".oracle-wallet").classList.remove("hidden");
+        }
+      });
+    }
+  }
+  updateEngineFields();
+  modal.querySelectorAll(".form-body input, .form-body select, .form-body textarea").forEach(field => {
+    field.addEventListener("input", () => { modal.querySelector(".save").disabled = true; });
+    field.addEventListener("change", () => { modal.querySelector(".save").disabled = true; });
+  });
+  type.addEventListener("change", () => {
+    updateEngineFields();
+    modal.querySelector(".save").disabled = true;
+  });
+  modal.querySelector("#testDatabaseConnection").addEventListener("click", () => {
+    const name = modal.querySelector("#formName").value.trim();
+    const host = modal.querySelector("#formHost").value.trim();
+    const port = Number(modal.querySelector("#formPort").value);
+    if (!name || !host || !Number.isInteger(port) || port < 1 || port > 65535) {
+      toast("Enter a database name, host, and valid port first");
+      return;
+    }
+    if (type.value === "ORACLE") {
+      const identifierValue = modal.querySelector("#oracleIdentifierValue").value.trim();
+      const wallet = modal.querySelector("#oracleWallet");
+      const username = modal.querySelector("#formUsername").value.trim();
+      const password = modal.querySelector("#formPassword").value;
+      const slowLimit = Number(modal.querySelector("#oracleSlowLimit").value);
+      if (!identifierValue) { toast("Oracle service name or SID is required"); return; }
+      if (!Number.isInteger(slowLimit) || slowLimit < 1 || slowLimit > 100) { toast("Slow SQL limit must be between 1 and 100"); return; }
+      if (!username && !isEdit) { toast("Oracle monitoring username is required"); return; }
+      if (!password && !isEdit) { toast("Oracle password is required for a new connection"); return; }
+      if (modal.querySelector("#oracleProtocol").value === "tcps" && wallet && !wallet.value.trim() && !db?.config?.hasWallet) {
+        toast("A wallet or CA certificate is required for TCPS");
+        return;
+      }
+    }
+    if (type.value === "REDIS") {
+      const index = Number(modal.querySelector("#redisIndex").value);
+      if (!Number.isInteger(index) || index < 0 || index > 15) { toast("Redis database index must be from 0 to 15"); return; }
+    }
+    modal.querySelector(".save").disabled = false;
+    toast("Configuration validated. Live database connectivity is not configured in this demo.");
+  });
+  modal.querySelector(".save").addEventListener("click", () => {
+    if (modal.querySelector(".save").disabled) {
+      toast("Test the connection configuration before saving");
+      return;
+    }
+    const name = modal.querySelector("#formName").value.trim();
+    const host = modal.querySelector("#formHost").value.trim();
+    if (!name) { modal.querySelector("#formName").focus(); toast("Database name is required"); return; }
+    if (!host) { modal.querySelector("#formHost").focus(); toast("Host or endpoint is required"); return; }
+    const dbNameInput = modal.querySelector("#redisIndex") || modal.querySelector("#oracleIdentifierValue") || modal.querySelector("#mongoDbName") || modal.querySelector("#sqlDbName") || modal.querySelector("#standardDbName");
+    const dbName = type.value === "REDIS" ? `db-${dbNameInput.value}` : (dbNameInput ? dbNameInput.value : db?.dbName || "default");
+    if (!dbName) { toast("Database name or index is required"); return; }
+    let config = {};
+    if (type.value === "ORACLE") {
+      config = {
+        deployment:modal.querySelector("#oracleDeployment").value,
+        identifier:modal.querySelector("#oracleIdentifier").value,
+        service_name:modal.querySelector("#oracleIdentifier").value === "service_name" ? dbName : null,
+        sid:modal.querySelector("#oracleIdentifier").value === "sid" ? dbName : null,
+        tns:modal.querySelector("#oracleTns").value.trim() || null,
+        protocol:modal.querySelector("#oracleProtocol").value,
+        sysdba:modal.querySelector("#oracleSysdba").checked,
+        collectSlowSql:modal.querySelector("#oracleCollectSql").checked,
+        slowSqlLimit:Number(modal.querySelector("#oracleSlowLimit").value),
+        collectLocks:modal.querySelector("#oracleCollectLocks").checked,
+        pollInterval:Number(modal.querySelector("#oraclePoll").value),
+        hasWallet:Boolean(modal.querySelector("#oracleWallet")?.value.trim() || db?.config?.hasWallet)
+      };
+    }
+    if (isEdit) {
+      Object.assign(db, { name, type:type.value, host, port:Number(modal.querySelector("#formPort").value), dbName, isSaas:modal.querySelector("#databaseSaas").checked, isActive:modal.querySelector("#databaseActive").checked, config });
+      recordAudit("UPDATE_DATABASE", name, "Database configuration updated");
+    } else {
+      databases.unshift({ id:Date.now(), name, type:type.value, host, port:Number(modal.querySelector("#formPort").value), dbName, connections:0, tps:"0", status:"UP", isSaas:modal.querySelector("#databaseSaas").checked, isActive:modal.querySelector("#databaseActive").checked, config });
+      recordAudit("CREATE_DATABASE", name, "Database added to inventory");
+    }
+    renderDatabaseTable();
+    closeModal();
+    if (document.getElementById("databaseView").classList.contains("hidden") === false) renderDatabasesPage();
+    toast(isEdit ? "Database updated successfully" : "Database added (demo mode)");
+  });
+}
+
+document.getElementById("addDatabaseButton").addEventListener("click", () => openDatabaseForm());
+document.getElementById("panelAddButton").addEventListener("click", () => openDatabaseForm());
+
+function openUserForm(user = null) {
+  const isEdit = Boolean(user);
+  modal.innerHTML = `
+    <div class="modal-header"><div><h2>${isEdit ? "Edit user" : "Add user"}</h2></div><button class="modal-close">×</button></div>
+    <div class="form-body">
+      <div class="form-field"><label>Full name</label><input id="userName" value="${user ? user.name : ""}" placeholder="Alex Morgan"></div>
+      <div class="form-field"><label>Email address</label><input id="userEmail" type="email" value="${user ? user.email : ""}" placeholder="name@company.com"></div>
+      <div class="form-field"><label>Role</label><select id="userRole"><option ${user?.role === "ADMIN" ? "selected" : ""}>ADMIN</option><option ${user?.role === "DBA" ? "selected" : ""}>DBA</option><option ${!user || user.role === "VIEWER" ? "selected" : ""}>VIEWER</option></select></div>
+      <div class="form-field"><label>Account status</label><select id="userStatus"><option ${!user || user.status === "Active" ? "selected" : ""}>Active</option><option ${user?.status === "Disabled" ? "selected" : ""}>Disabled</option></select></div>
+      <div class="form-field full"><label>${isEdit ? "New password" : "Temporary password"}</label><input id="userPassword" type="password" placeholder="${isEdit ? "Leave blank to keep current password" : "Minimum 8 characters"}"></div>
+    </div>
+    <div class="modal-footer"><button class="cancel">Cancel</button><button class="save">${isEdit ? "Save changes" : "Create user"}</button></div>`;
+  backdrop.classList.remove("hidden");
+  modal.querySelector(".modal-close").addEventListener("click", closeModal);
+  modal.querySelector(".cancel").addEventListener("click", closeModal);
+  modal.querySelector(".save").addEventListener("click", () => {
+    const name = modal.querySelector("#userName").value.trim();
+    const email = modal.querySelector("#userEmail").value.trim();
+    const password = modal.querySelector("#userPassword").value;
+    if (!name) { modal.querySelector("#userName").focus(); toast("Full name is required"); return; }
+    if (!email || !email.includes("@")) { modal.querySelector("#userEmail").focus(); toast("A valid email is required"); return; }
+    if (!isEdit && (!password || password.length < 8)) { modal.querySelector("#userPassword").focus(); toast("Password must contain at least 8 characters"); return; }
+    if (isEdit && password && password.length < 8) { modal.querySelector("#userPassword").focus(); toast("Password must contain at least 8 characters"); return; }
+    if (isEdit) {
+      Object.assign(user, { name, email, role:modal.querySelector("#userRole").value, status:modal.querySelector("#userStatus").value });
+      if (password) user.password = password;
+      recordAudit("UPDATE_USER", email, "User account updated");
+    } else {
+      const username = email.split("@")[0];
+      users.unshift({ id:Date.now(), name, username, email, password, role:modal.querySelector("#userRole").value, status:modal.querySelector("#userStatus").value, lastLogin:"Never" });
+      recordAudit("CREATE_USER", email, "User account created");
+    }
+    closeModal();
+    renderUsersPage();
+    toast(isEdit ? "User updated successfully" : "User created successfully");
+  });
+}
+
+function toast(message) {
+  const existing = document.querySelector(".toast");
+  if (existing) existing.remove();
+  const element = document.createElement("div");
+  element.className = "toast";
+  element.textContent = message;
+  document.body.appendChild(element);
+  setTimeout(() => element.remove(), 2600);
+}

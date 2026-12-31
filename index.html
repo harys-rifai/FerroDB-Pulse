@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>FerroDB Pulse</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <main id="loginPage" class="login-page">
+      <section class="login-brand" aria-label="FerroDB Pulse overview">
+        <div class="brand-grid"></div>
+        <div class="brand-content">
+          <div class="brand-logo">
+            <div class="logo-mark pulse-mark"><span></span></div>
+            <span>FerroDB Pulse</span>
+          </div>
+          <div class="brand-copy">
+            <div class="live-pill"><span></span> ALL SYSTEMS OPERATIONAL</div>
+            <h1>One view.<br><em>Every database.</em></h1>
+            <p>Real-time health and performance monitoring across your entire database fleet.</p>
+          </div>
+          <div class="brand-footer">
+            <div><strong>8</strong><span>Databases</span></div>
+            <div><strong>99.99%</strong><span>Avg. uptime</span></div>
+            <div><strong>60s</strong><span>Refresh interval</span></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="login-form-panel">
+        <form id="loginForm" class="login-card">
+          <div class="mobile-brand"><div class="logo-mark pulse-mark"><span></span></div><strong>FerroDB Pulse</strong></div>
+          <div class="login-heading">
+            <h2>Welcome back</h2>
+            <p>Sign in to your monitoring workspace</p>
+          </div>
+          <label class="field">
+            <span>Username or email</span>
+            <div class="input-wrap">
+              <svg viewBox="0 0 24 24"><path d="M20 21a8 8 0 0 0-16 0M12 13a5 5 0 1 0 0-10 5 5 0 0 0 0 10Z"/></svg>
+              <input id="loginName" name="name" value="harys" autocomplete="username" placeholder="Enter your username" />
+            </div>
+          </label>
+          <label class="field">
+            <div class="label-row"><span>Password</span><a href="#">Forgot password?</a></div>
+            <div class="input-wrap">
+              <svg viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+              <input id="loginPassword" name="password" type="password" value="1234" autocomplete="current-password" placeholder="Enter your password" />
+              <button id="togglePassword" class="eye-button" type="button" aria-label="Show password">
+                <svg viewBox="0 0 24 24"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="2.5"/></svg>
+              </button>
+            </div>
+          </label>
+          <button class="sign-in" type="submit"><span>Sign in</span><span class="arrow">→</span></button>
+          <div class="secure-note">
+            <svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11Z"/><path d="m9 12 2 2 4-4"/></svg>
+            Protected by enterprise-grade security
+          </div>
+        </form>
+      </section>
+    </main>
+
+    <main id="app" class="app hidden">
+      <aside class="sidebar">
+        <div class="sidebar-brand">
+          <div class="logo-mark pulse-mark"><span></span></div>
+          <span>FerroDB</span>
+        </div>
+        <nav class="side-nav">
+          <button class="nav-item active" data-view="dashboard">
+            <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+            <span>Overview</span>
+          </button>
+          <button class="nav-item" data-view="databases">
+            <svg viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 11v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></svg>
+            <span>Databases</span>
+            <b id="sideDbCount">8</b>
+          </button>
+          <button class="nav-item admin-only" data-view="users">
+            <svg viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            <span>Users</span>
+          </button>
+          <button class="nav-item admin-only" data-view="audit">
+            <svg viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
+            <span>Audit logs</span>
+          </button>
+          <button class="nav-item" data-view="alerts">
+            <svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9ZM10 21h4"/></svg>
+            <span>Alerts</span>
+            <i>3</i>
+          </button>
+        </nav>
+        <div class="sidebar-bottom">
+          <button class="nav-item" data-view="settings">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-1.42 1.42-.06-.06a1.7 1.7 0 0 0-1.88-.34 1.7 1.7 0 0 0-1.04 1.56V20h-2v-.48A1.7 1.7 0 0 0 12.34 18a1.7 1.7 0 0 0-1.88.34l-.06.06-1.42-1.42.06-.06A1.7 1.7 0 0 0 9.38 15a1.7 1.7 0 0 0-1.56-1.04H7.3v-2h.52A1.7 1.7 0 0 0 9.38 10a1.7 1.7 0 0 0-.34-1.88l-.06-.06 1.42-1.42.06.06A1.7 1.7 0 0 0 12.34 7a1.7 1.7 0 0 0 1.06-1.56V5h2v.44A1.7 1.7 0 0 0 16.44 7a1.7 1.7 0 0 0 1.88-.34l.06-.06 1.42 1.42-.06.06A1.7 1.7 0 0 0 19.38 10a1.7 1.7 0 0 0 1.56 1.04h.46v2h-.46A1.7 1.7 0 0 0 19.4 15Z"/></svg>
+            <span>Settings</span>
+          </button>
+          <button id="logoutButton" class="nav-item">
+            <svg viewBox="0 0 24 24"><path d="M10 17l5-5-5-5M15 12H3M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/></svg>
+            <span>Log out</span>
+          </button>
+        </div>
+      </aside>
+
+      <section class="workspace">
+        <header class="topbar">
+          <button id="mobileMenu" class="icon-button mobile-menu" aria-label="Menu"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+          <div class="breadcrumbs"><span>Monitoring</span><b>/</b><strong id="pageTitle">Overview</strong></div>
+          <div class="topbar-actions">
+            <div class="system-status"><span></span><b>Demo mode</b><small>Sample data</small></div>
+            <button class="icon-button" aria-label="Notifications"><svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9ZM10 21h4"/></svg><i id="alertBadge">2</i></button>
+            <div class="profile-menu">
+              <button class="profile-button" id="profileMenuButton" aria-expanded="false"><div class="avatar">AM</div><div><strong>Alex Morgan</strong><small>Administrator</small></div><svg viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></svg></button>
+              <div id="profileDropdown" class="profile-dropdown hidden">
+                <button data-profile-action="profile"><span>Profile</span><small>Account details</small></button>
+                <button data-profile-action="settings"><span>Settings</span><small>System preferences</small></button>
+                <hr>
+                <button data-profile-action="logout" class="logout-option"><span>Log out</span></button>
+              </div>
+            </div>
+          </div>
+        </header>
+
+        <div id="dashboardView" class="page-view">
+          <div class="page-heading">
+            <div><h1>Database Overview</h1><p>Multi-database monitoring · seeded sample data</p></div>
+            <div class="heading-actions"><button id="refreshButton" class="secondary-button"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.34 5.66M20 4v7h-7"/></svg>Refresh</button><button id="addDatabaseButton" class="primary-button management-control"><span>+</span>Add database</button></div>
+          </div>
+
+          <section class="metrics-grid">
+            <article class="metric-card"><div class="metric-head"><span class="metric-icon green"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 11v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></svg></span><span class="trend up">+2 this month</span></div><div class="metric-value" id="totalDbValue">8</div><div class="metric-label">Monitored databases</div></article>
+            <article class="metric-card"><div class="metric-head"><span class="metric-icon blue"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg></span><span class="trend up">99.99%</span></div><div class="metric-value">99.99<span>%</span></div><div class="metric-label">Fleet availability</div></article>
+            <article class="metric-card"><div class="metric-head"><span class="metric-icon amber"><svg viewBox="0 0 24 24"><path d="M12 9v4M12 17h.01M10.3 3.7 2.5 18a2 2 0 0 0 1.7 3h15.6a2 2 0 0 0 1.7-3L13.7 3.7a2 2 0 0 0-3.4 0Z"/></svg></span><span class="trend warning">Needs attention</span></div><div class="metric-value" id="activeAlertValue">2</div><div class="metric-label">Active alerts</div></article>
+            <article class="metric-card"><div class="metric-head"><span class="metric-icon purple"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg></span><span class="trend up">12.4%</span></div><div class="metric-value">24.8<span>K</span></div><div class="metric-label">Queries / second</div></article>
+          </section>
+
+          <section class="database-panel">
+            <div class="panel-toolbar">
+              <div class="search-wrap"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><input id="databaseSearch" placeholder="Search databases..." /></div>
+              <div class="toolbar-actions"><select id="dashboardStatusFilter" class="table-filter" aria-label="Filter database status"><option value="">All statuses</option><option>UP</option><option>DEGRADED</option><option>DOWN</option></select><button id="panelAddButton" class="small-add management-control" aria-label="Add database">+</button></div>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Database</th><th>Host</th><th>Engine</th><th>Connections</th><th>TPS</th><th>Status</th><th></th></tr></thead>
+                <tbody id="databaseTable"></tbody>
+              </table>
+            </div>
+            <div class="panel-footer"><span id="tableCount">Showing 8 of 8 databases</span><div class="pagination"><button disabled>‹</button><button class="active">1</button><button disabled>›</button></div></div>
+          </section>
+        </div>
+
+        <div id="databaseView" class="page-view hidden"></div>
+        <div id="detailView" class="page-view hidden"></div>
+      </section>
+    </main>
+
+    <div id="modalBackdrop" class="modal-backdrop hidden">
+      <section id="databaseModal" class="modal"></section>
+    </div>
+    <script src="/app.js"></script>
+  </body>
+</html>
