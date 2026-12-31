@@ -69,6 +69,9 @@ let detailMetricsRequest = 0;
 let detailMetricsErrorNotified = false;
 let applicationStateLoaded = false;
 let stateSaveQueue = Promise.resolve();
+let liveDatabaseMetrics = new Map();
+let liveMetricsRefreshTimer = null;
+let liveMetricsErrorNotified = false;
 
 const loginPage = document.getElementById("loginPage");
 const app = document.getElementById("app");
@@ -185,6 +188,9 @@ async function initializeApplicationState() {
   await loadTopologyView(topologySlug);
   document.getElementById("appVersion").textContent = version.version;
   renderDatabaseTable();
+  await refreshLiveDatabaseMetrics();
+  clearInterval(liveMetricsRefreshTimer);
+  liveMetricsRefreshTimer = setInterval(() => refreshLiveDatabaseMetrics(), 10000);
   updateAlertBadge();
   restoreSession();
 
@@ -680,16 +686,23 @@ function renderTopologyDrawer(graph, nodeId) {
 
 function renderDatabaseTable(list = databases) {
   const tbody = document.getElementById("databaseTable");
-  tbody.innerHTML = list.map(db => `
-    <tr>
+  if (!tbody) return;
+  tbody.innerHTML = list.map(db => {
+    const live = liveDatabaseMetrics.get(db.id);
+    const status = live?.status || "CHECKING";
+    const connections = live?.connections;
+    const tps = live?.tps;
+    const error = live?.error || "";
+    return `<tr>
       <td><div class="db-name"><button class="db-logo ${databaseAlertClass(db.id)}" data-detail="${db.id}" aria-label="Open ${db.name}">${dbIcons[db.type] || dbIcons.MYSQL}</button><div><strong>${db.name}</strong><small>${db.dbName}</small></div></div></td>
       <td><span class="host">${db.host}:${db.port}</span></td>
       <td><span class="engine-badge">${db.type === "MYSQL" ? "MYSQL" : db.type}</span></td>
-      <td>${db.connections}</td>
-      <td>${db.tps}</td>
-      <td><span class="status ${db.status.toLowerCase()}">${db.status}</span></td>
+      <td>${connections === null || connections === undefined ? "—" : Number(connections).toLocaleString()}</td>
+      <td>${tps === null || tps === undefined ? "—" : Number(tps).toLocaleString(undefined, { maximumFractionDigits:2 })}</td>
+      <td><span class="status ${status.toLowerCase()}" title="${escapeTopologyText(error || (live?.checkedAt ? `Last checked ${new Date(live.checkedAt).toLocaleString()}` : "Waiting for the first live sample"))}">${status}</span></td>
       <td><button class="row-menu" data-detail="${db.id}" aria-label="Database actions">•••</button></td>
-    </tr>`).join("");
+    </tr>`;
+  }).join("");
   document.getElementById("tableCount").textContent = `Showing ${list.length} of ${databases.length} databases`;
   document.getElementById("sideDbCount").textContent = databases.length;
   document.getElementById("totalDbValue").textContent = databases.length;
@@ -711,15 +724,42 @@ function applyDashboardFilters() {
   const status = document.getElementById("dashboardStatusFilter").value;
   renderDatabaseTable(databases.filter(db =>
     `${db.name} ${db.host} ${db.type} ${db.dbName}`.toLowerCase().includes(value) &&
-    (!status || db.status === status)
+    (!status || (liveDatabaseMetrics.get(db.id)?.status || "CHECKING") === status)
   ));
 }
 document.getElementById("databaseSearch").addEventListener("input", applyDashboardFilters);
 document.getElementById("dashboardStatusFilter").addEventListener("change", applyDashboardFilters);
-document.getElementById("refreshButton").addEventListener("click", (event) => {
+async function refreshLiveDatabaseMetrics(force = false) {
+  try {
+    const response = await fetch(force ? "/api/v1/databases/live/refresh" : "/api/v1/databases/live", {
+      method:force ? "POST" : "GET"
+    });
+    if (!response.ok) throw new Error(`Live database metrics API returned HTTP ${response.status}`);
+    const metrics = await response.json();
+    if (!Array.isArray(metrics)) throw new Error("Live database metrics API returned an invalid response");
+    liveDatabaseMetrics = new Map(metrics.map(metric => [metric.id, metric]));
+    liveMetricsErrorNotified = false;
+    if (currentNavView === "dashboard") applyDashboardFilters();
+    else renderDatabaseTable();
+    if (currentNavView === "databases") {
+      const search = document.getElementById("inventorySearch")?.value.toLowerCase() || "";
+      const engine = document.getElementById("inventoryEngineFilter")?.value || "";
+      renderInventoryTable(databases.filter(db =>
+        `${db.name} ${db.host} ${db.type} ${db.dbName}`.toLowerCase().includes(search) && (!engine || db.type === engine)
+      ));
+    }
+    return true;
+  } catch (error) {
+    console.error("Could not refresh live target metrics:", error);
+    if (force || !liveMetricsErrorNotified) toast("Live target metrics could not be refreshed.");
+    liveMetricsErrorNotified = true;
+    return false;
+  }
+}
+document.getElementById("refreshButton").addEventListener("click", async event => {
   event.currentTarget.style.transform = "rotate(180deg)";
   setTimeout(() => event.currentTarget.style.transform = "", 350);
-  toast("Database metrics refreshed");
+  await refreshLiveDatabaseMetrics(true);
 });
 
 document.querySelectorAll(".nav-item[data-view]").forEach(item => item.addEventListener("click", () => {

@@ -4,9 +4,11 @@ const http = require("http");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const crypto = require("crypto");
 const { Pool } = require("pg");
 const { createClient } = require("redis");
 const topologySeed = require("./topology-seed.json");
+const { MissingCredentialsError, collectTargetMetrics } = require("./target-collector");
 
 const root = __dirname;
 const port = Number(process.env.PORT || 8080);
@@ -147,7 +149,7 @@ function recordFromRow(row, fields) {
   return record;
 }
 
-async function insertApplicationRecord(client, descriptor, record, sortOrder) {
+async function insertApplicationRecord(client, descriptor, record, sortOrder, upsert = false) {
   const columns = ["sort_order", "present_fields", "extra_json"];
   const values = [sortOrder, Object.keys(record), JSON.stringify(recordExtraFields(record, descriptor.fields))];
   const placeholders = ["$1", "$2", "$3::jsonb"];
@@ -158,10 +160,13 @@ async function insertApplicationRecord(client, descriptor, record, sortOrder) {
     values.push(kind === "json" && value !== null ? JSON.stringify(value) : value);
     placeholders.push(kind === "json" ? `$${index}::jsonb` : `$${index}`);
   }
+  const conflictClause = upsert
+    ? ` ON CONFLICT (id) DO UPDATE SET ${columns.filter(column => column !== "id").map(column => `${column} = EXCLUDED.${column}`).join(", ")}`
+    : "";
   try {
     await client.query(
       `INSERT INTO ${descriptor.table} (${columns.join(", ")})
-       VALUES (${placeholders.join(", ")})`,
+       VALUES (${placeholders.join(", ")})${conflictClause}`,
       values
     );
   } catch (error) {
@@ -204,15 +209,20 @@ async function readApplicationState(pool) {
 }
 
 async function replaceApplicationState(client, state) {
-  for (const descriptor of Object.values(applicationCollections)) {
-    await client.query(`DELETE FROM ${descriptor.table}`);
+  const databaseIds = state.databases.map(database => database.id);
+  await client.query(
+    "DELETE FROM master.monitored_databases WHERE NOT (id = ANY($1::bigint[]))",
+    [databaseIds]
+  );
+  for (const [collection, descriptor] of Object.entries(applicationCollections)) {
+    if (collection !== "databases") await client.query(`DELETE FROM ${descriptor.table}`);
   }
   await client.query(`DELETE FROM ${auditLogDescriptor.table}`);
   await client.query("DELETE FROM master.app_settings");
 
   for (const [collection, descriptor] of Object.entries(applicationCollections)) {
     for (const [sortOrder, record] of state[collection].entries()) {
-      await insertApplicationRecord(client, descriptor, record, sortOrder);
+      await insertApplicationRecord(client, descriptor, record, sortOrder, collection === "databases");
     }
   }
   for (const [sortOrder, record] of state.auditLogs.entries()) {
@@ -789,6 +799,28 @@ async function initializeApplicationDataTables(pool) {
     )
   `);
   await pool.query(`
+    CREATE TABLE IF NOT EXISTS master.database_credentials (
+      database_id BIGINT PRIMARY KEY REFERENCES master.monitored_databases(id) ON DELETE CASCADE,
+      username TEXT,
+      password_ciphertext TEXT NOT NULL,
+      password_nonce TEXT NOT NULL,
+      password_tag TEXT NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS resource.database_monitoring_status (
+      database_id BIGINT PRIMARY KEY REFERENCES master.monitored_databases(id) ON DELETE CASCADE,
+      status TEXT NOT NULL CHECK (status IN ('UP','DOWN','DEGRADED','PAUSED')),
+      connections INTEGER,
+      tps DOUBLE PRECISION,
+      total_counter NUMERIC(30,0),
+      checked_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      last_error TEXT
+    )
+  `);
+  await pool.query("CREATE INDEX IF NOT EXISTS idx_database_monitoring_status_checked_at ON resource.database_monitoring_status(checked_at DESC)");
+  await pool.query(`
     CREATE TABLE IF NOT EXISTS master.users (
       id BIGINT PRIMARY KEY, ${recordColumns},
       full_name TEXT, username TEXT, email TEXT, password TEXT, role TEXT,
@@ -842,6 +874,182 @@ async function initializeApplicationDataTables(pool) {
       completed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `);
+}
+
+function credentialEncryptionKey() {
+  const configuredKey = process.env.CREDENTIAL_ENCRYPTION_KEY || "";
+  if (!/^[0-9a-fA-F]{64}$/.test(configuredKey)) {
+    throw new HttpError(503, "Credential encryption is unavailable; configure a 32-byte hex CREDENTIAL_ENCRYPTION_KEY");
+  }
+  return Buffer.from(configuredKey, "hex");
+}
+
+function encryptDatabasePassword(password) {
+  const nonce = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", credentialEncryptionKey(), nonce);
+  const ciphertext = Buffer.concat([cipher.update(password, "utf8"), cipher.final()]);
+  return {
+    ciphertext:ciphertext.toString("base64"),
+    nonce:nonce.toString("base64"),
+    tag:cipher.getAuthTag().toString("base64")
+  };
+}
+
+function decryptDatabaseCredential(row) {
+  if (!row) return null;
+  const decipher = crypto.createDecipheriv(
+    "aes-256-gcm",
+    credentialEncryptionKey(),
+    Buffer.from(row.password_nonce, "base64")
+  );
+  decipher.setAuthTag(Buffer.from(row.password_tag, "base64"));
+  const password = Buffer.concat([
+    decipher.update(Buffer.from(row.password_ciphertext, "base64")),
+    decipher.final()
+  ]).toString("utf8");
+  return { username:row.username, password };
+}
+
+async function readDatabaseCredential(pool, databaseId) {
+  const result = await pool.query(
+    `SELECT username, password_ciphertext, password_nonce, password_tag
+     FROM master.database_credentials
+     WHERE database_id = $1`,
+    [databaseId]
+  );
+  return decryptDatabaseCredential(result.rows[0]);
+}
+
+function sanitizeTargetError(error, credentials) {
+  let message = error?.message || "The target database could not be queried";
+  if (credentials?.password) message = message.split(credentials.password).join("[redacted]");
+  return message.slice(0, 500);
+}
+
+function targetFromRow(row) {
+  return {
+    id:Number(row.id),
+    name:row.name,
+    dbName:row.db_name,
+    host:row.host,
+    port:Number(row.port),
+    type:row.db_type,
+    isSaas:row.is_saas === true,
+    isActive:row.is_active !== false,
+    config:row.connection_config || {}
+  };
+}
+
+function validateTargetInput(value) {
+  const supportedEngines = new Set(["POSTGRES", "SQLSERVER", "REDIS", "MONGODB", "ORACLE", "MYSQL", "MARIADB"]);
+  if (!value || typeof value !== "object" || Array.isArray(value) ||
+      typeof value.name !== "string" || !value.name.trim() ||
+      typeof value.host !== "string" || !value.host.trim() ||
+      !supportedEngines.has(value.type) ||
+      !Number.isInteger(Number(value.port)) || Number(value.port) < 1 || Number(value.port) > 65535 ||
+      typeof value.dbName !== "string" || !value.dbName.trim() ||
+      (value.config !== undefined && (!value.config || typeof value.config !== "object" || Array.isArray(value.config)))) {
+    throw new HttpError(400, "A database name, supported engine, host, valid port, and database name are required");
+  }
+  if (value.id !== undefined && (!Number.isSafeInteger(Number(value.id)) || Number(value.id) < 1)) {
+    throw new HttpError(400, "Database id is invalid");
+  }
+  return {
+    id:value.id === undefined ? null : Number(value.id),
+    name:value.name.trim(),
+    dbName:value.dbName.trim(),
+    host:value.host.trim(),
+    port:Number(value.port),
+    type:value.type,
+    isSaas:value.isSaas === true,
+    config:value.config || {}
+  };
+}
+
+function calculateTransactionsPerSecond(currentCounter, previousCounter, previousCheckedAt, checkedAt) {
+  if (currentCounter === null || currentCounter === undefined) return null;
+  if (previousCounter === null || previousCounter === undefined || !previousCheckedAt) return 0;
+  const elapsedSeconds = (checkedAt.getTime() - new Date(previousCheckedAt).getTime()) / 1000;
+  if (elapsedSeconds <= 0) return 0;
+  const delta = BigInt(currentCounter) - BigInt(previousCounter);
+  return delta < 0n ? 0 : Number(delta) / elapsedSeconds;
+}
+
+async function saveMonitoringStatus(pool, database, status, sample, lastError = null) {
+  const checkedAt = new Date();
+  const previousResult = await pool.query(
+    `SELECT total_counter, checked_at
+     FROM resource.database_monitoring_status
+     WHERE database_id = $1`,
+    [database.id]
+  );
+  const previous = previousResult.rows[0];
+  const transactionsPerSecond = sample?.tps === undefined
+    ? calculateTransactionsPerSecond(sample?.counter, previous?.total_counter, previous?.checked_at, checkedAt)
+    : Number(sample.tps);
+  await pool.query(
+    `INSERT INTO resource.database_monitoring_status
+       (database_id, status, connections, tps, total_counter, checked_at, last_error)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)
+     ON CONFLICT (database_id) DO UPDATE SET
+       status = EXCLUDED.status,
+       connections = EXCLUDED.connections,
+       tps = EXCLUDED.tps,
+       total_counter = EXCLUDED.total_counter,
+       checked_at = EXCLUDED.checked_at,
+       last_error = EXCLUDED.last_error`,
+    [database.id, status, sample?.connections ?? null, transactionsPerSecond,
+      sample?.counter ?? null, checkedAt, lastError]
+  );
+}
+
+async function collectDatabaseTargets(pool) {
+  const targetsResult = await pool.query(`
+    SELECT id, name, db_name, host, port, db_type, is_saas, is_active, connection_config
+    FROM master.monitored_databases
+    ORDER BY sort_order, id
+  `);
+  await Promise.all(targetsResult.rows.map(async row => {
+    const database = targetFromRow(row);
+    if (!database.isActive) {
+      await saveMonitoringStatus(pool, database, "PAUSED", null);
+      return;
+    }
+
+    let credentials = null;
+    try {
+      credentials = await readDatabaseCredential(pool, database.id);
+      const sample = await collectTargetMetrics(database, credentials, {
+        sharedPool:pool,
+        applicationDatabaseUrl:process.env.DATABASE_URL,
+        timeoutMs:Number(process.env.TARGET_CONNECT_TIMEOUT_MS || 5000)
+      });
+      await saveMonitoringStatus(pool, database, sample.metricError ? "DEGRADED" : "UP", sample, sample.metricError || null);
+    } catch (error) {
+      const status = error instanceof MissingCredentialsError ? "DEGRADED" : "DOWN";
+      await saveMonitoringStatus(pool, database, status, null, sanitizeTargetError(error, credentials));
+    }
+  }));
+}
+
+function startDatabaseCollector(pool) {
+  const intervalSeconds = Number(process.env.POLL_INTERVAL_SECONDS || 10);
+  const intervalMs = Math.max(5000, Number.isFinite(intervalSeconds) ? intervalSeconds * 1000 : 10000);
+  let inFlight = false;
+  const collect = async () => {
+    if (inFlight) return;
+    inFlight = true;
+    try {
+      await collectDatabaseTargets(pool);
+    } catch (error) {
+      console.error("Live database collection failed:", error.message);
+    } finally {
+      inFlight = false;
+    }
+  };
+  void collect();
+  const timer = setInterval(collect, intervalMs);
+  return () => clearInterval(timer);
 }
 
 async function readPreviousApplicationState(client) {
@@ -968,6 +1176,126 @@ function createServer(pool, redis = null) {
     const requestPath = requestUrl.pathname;
 
     try {
+      if (requestPath === "/api/v1/databases/live" && req.method === "GET") {
+        const result = await pool.query(`
+          SELECT target.id AS database_id, monitoring.status, monitoring.connections, monitoring.tps,
+                 monitoring.checked_at, monitoring.last_error
+          FROM master.monitored_databases AS target
+          LEFT JOIN resource.database_monitoring_status AS monitoring ON monitoring.database_id = target.id
+          ORDER BY target.sort_order, target.id
+        `);
+        sendJson(res, 200, result.rows.map(row => ({
+          id:Number(row.database_id),
+          status:row.status || "CHECKING",
+          connections:row.connections === null ? null : Number(row.connections),
+          tps:row.tps === null ? null : Number(row.tps),
+          checkedAt:row.checked_at,
+          error:row.last_error
+        })));
+        return;
+      }
+
+      if (requestPath === "/api/v1/databases/live/refresh" && req.method === "POST") {
+        await collectDatabaseTargets(pool);
+        const result = await pool.query(`
+          SELECT target.id AS database_id, monitoring.status, monitoring.connections, monitoring.tps,
+                 monitoring.checked_at, monitoring.last_error
+          FROM master.monitored_databases AS target
+          LEFT JOIN resource.database_monitoring_status AS monitoring ON monitoring.database_id = target.id
+          ORDER BY target.sort_order, target.id
+        `);
+        sendJson(res, 200, result.rows.map(row => ({
+          id:Number(row.database_id),
+          status:row.status || "CHECKING",
+          connections:row.connections === null ? null : Number(row.connections),
+          tps:row.tps === null ? null : Number(row.tps),
+          checkedAt:row.checked_at,
+          error:row.last_error
+        })));
+        return;
+      }
+
+      const credentialMatch = requestPath.match(/^\/api\/v1\/databases\/(\d+)\/credentials$/);
+      if (credentialMatch && (req.method === "PUT" || req.method === "DELETE")) {
+        const databaseId = Number(credentialMatch[1]);
+        if (!Number.isSafeInteger(databaseId) || databaseId < 1) {
+          sendJson(res, 400, { error:"Database id is invalid" });
+          return;
+        }
+        const existing = await pool.query("SELECT id FROM master.monitored_databases WHERE id = $1", [databaseId]);
+        if (!existing.rows[0]) {
+          sendJson(res, 404, { error:"Database target not found" });
+          return;
+        }
+        if (req.method === "DELETE") {
+          await pool.query("DELETE FROM master.database_credentials WHERE database_id = $1", [databaseId]);
+          sendJson(res, 200, { saved:true });
+          return;
+        }
+        const body = await readJsonBody(req);
+        if (!body || typeof body.password !== "string" || body.password.length < 1 || body.password.length > 4096 ||
+            (body.username !== undefined && (typeof body.username !== "string" || body.username.length > 255))) {
+          sendJson(res, 400, { error:"A password (up to 4096 characters) and optional username (up to 255 characters) are required" });
+          return;
+        }
+        const encrypted = encryptDatabasePassword(body.password);
+        await pool.query(
+          `INSERT INTO master.database_credentials
+             (database_id, username, password_ciphertext, password_nonce, password_tag, updated_at)
+           VALUES ($1, $2, $3, $4, $5, NOW())
+           ON CONFLICT (database_id) DO UPDATE SET
+             username = EXCLUDED.username,
+             password_ciphertext = EXCLUDED.password_ciphertext,
+             password_nonce = EXCLUDED.password_nonce,
+             password_tag = EXCLUDED.password_tag,
+             updated_at = NOW()`,
+          [databaseId, body.username?.trim() || null, encrypted.ciphertext, encrypted.nonce, encrypted.tag]
+        );
+        sendJson(res, 200, { saved:true });
+        return;
+      }
+
+      if (requestPath === "/api/v1/databases/test-connection" && req.method === "POST") {
+        const body = await readJsonBody(req);
+        let database;
+        try {
+          database = validateTargetInput(body?.database);
+        } catch (error) {
+          sendJson(res, error.statusCode || 400, { error:error.message });
+          return;
+        }
+        let credentials = null;
+        if (body.credentials !== undefined) {
+          if (!body.credentials || typeof body.credentials !== "object" || Array.isArray(body.credentials) ||
+              typeof body.credentials.password !== "string" ||
+              (body.credentials.username !== undefined && typeof body.credentials.username !== "string")) {
+            sendJson(res, 400, { error:"Connection credentials are invalid" });
+            return;
+          }
+          credentials = {
+            username:body.credentials.username?.trim() || null,
+            password:body.credentials.password || null
+          };
+        } else if (database.id !== null) {
+          credentials = await readDatabaseCredential(pool, database.id);
+        }
+        try {
+          const sample = await collectTargetMetrics(database, credentials, {
+            sharedPool:pool,
+            applicationDatabaseUrl:process.env.DATABASE_URL,
+            timeoutMs:Number(process.env.TARGET_CONNECT_TIMEOUT_MS || 5000)
+          });
+          sendJson(res, 200, {
+            connected:true,
+            connections:sample.connections,
+            tps:sample.tps === undefined ? null : sample.tps
+          });
+        } catch (error) {
+          sendJson(res, error.statusCode || 502, { error:sanitizeTargetError(error, credentials) });
+        }
+        return;
+      }
+
       if (requestPath === "/api/v1/metrics/postgres" && req.method === "GET") {
         const ranges = { "1m":60, "15m":900, "1h":3600, "24h":86400, "7d":604800, "30d":2592000, "90d":7776000 };
         const range = requestUrl.searchParams.get("range") || "1h";
@@ -1238,7 +1566,9 @@ async function startServer() {
     throw error;
   }
   const redis = await connectRedis();
+  const stopCollector = startDatabaseCollector(pool);
   const server = createServer(pool, redis);
+  server.on("close", stopCollector);
   server.listen(port, "0.0.0.0", () => {
     console.log(`FerroDB Pulse running at http://localhost:${port}`);
     console.log(`PostgreSQL storage initialized for application version ${appVersion}`);
@@ -1261,7 +1591,10 @@ module.exports = {
   auditLogDescriptor,
   autoLayoutTopology,
   capturePostgresMetrics,
+  calculateTransactionsPerSecond,
   createServer,
+  decryptDatabaseCredential,
+  encryptDatabasePassword,
   getCurrentPostgresMetric,
   initializeDatabase,
   isApplicationState,
