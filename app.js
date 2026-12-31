@@ -78,6 +78,12 @@ function currentSessionRole() {
   return users.find(user => user.username === session.username || user.email === session.username)?.role || session.role || "VIEWER";
 }
 
+function stopDetailMetricsPolling() {
+  clearInterval(detailMetricsTimer);
+  detailMetricsTimer = null;
+  detailMetricsRequest++;
+}
+
 function showAuthenticatedWorkspace(username) {
   loginPage.classList.add("hidden");
   app.classList.remove("hidden");
@@ -707,6 +713,7 @@ document.getElementById("refreshButton").addEventListener("click", (event) => {
 });
 
 document.querySelectorAll(".nav-item[data-view]").forEach(item => item.addEventListener("click", () => {
+  stopDetailMetricsPolling();
   document.querySelectorAll(".nav-item").forEach(nav => nav.classList.remove("active"));
   item.classList.add("active");
   const view = item.dataset.view;
@@ -1300,6 +1307,7 @@ window.addEventListener("popstate", () => {
   }
   const detailView = document.getElementById("detailView");
   if (!detailView.classList.contains("hidden")) {
+    stopDetailMetricsPolling();
     detailView.classList.add("hidden");
     if (detailReturnView === "dashboard") document.getElementById("dashboardView").classList.remove("hidden");
     else if (detailReturnView === "topology") {
@@ -1368,9 +1376,7 @@ function openDetail(id) {
 }
 
 function renderDetailPage(db, navigate = true) {
-  clearInterval(detailMetricsTimer);
-  detailMetricsTimer = null;
-  detailMetricsRequest++;
+  stopDetailMetricsPolling();
   detailReturnView = currentNavView;
   if (navigate) history.pushState({ detailId:db.id }, "", `/databases/${db.id}/metrics?range=1h`);
   document.getElementById("dashboardView").classList.add("hidden");
@@ -1426,6 +1432,7 @@ function renderDetailPage(db, navigate = true) {
   if (rangeQuery.has("from")) view.querySelector("#rangeFrom").value = rangeQuery.get("from");
   if (rangeQuery.has("to")) view.querySelector("#rangeTo").value = rangeQuery.get("to");
   view.querySelector("#detailBack").addEventListener("click", () => {
+    stopDetailMetricsPolling();
     view.classList.add("hidden");
     if (detailReturnView === "dashboard") document.getElementById("dashboardView").classList.remove("hidden");
     else if (detailReturnView === "topology") {

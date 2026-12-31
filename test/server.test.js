@@ -15,6 +15,7 @@ const testState = {
 let server;
 let baseUrl;
 let storedState = null;
+const metricSamples = [];
 const testNodeId = "11111111-1111-4111-a111-111111111111";
 const topologyView = {
   id:"view-id",
@@ -48,6 +49,41 @@ before(async () => {
     if (query.includes("SELECT version")) {
       return { rows: [{ version:values[0] }] };
     }
+    if (query.includes("FROM pg_stat_database AS stats")) {
+      return { rows:[{
+        database_name:"dbmonitoring",
+        transactions_total:"120",
+        rows_processed_total:"840",
+        cache_hit_pct:99.2,
+        active_sessions:3,
+        database_size_bytes:"204800"
+      }] };
+    }
+    if (query.includes("SELECT sampled_at, transactions_total")) {
+      const previous = metricSamples[metricSamples.length - 1];
+      return { rows:previous ? [previous] : [] };
+    }
+    if (query.includes("INSERT INTO resource.postgres_metric_samples")) {
+      const sample = {
+        sampled_at:values[0],
+        host_cpu_pct:values[1],
+        host_memory_pct:values[2],
+        host_memory_used_bytes:values[3],
+        host_memory_total_bytes:values[4],
+        database_name:values[5],
+        transactions_total:values[6],
+        rows_processed_total:values[7],
+        transactions_per_sec:values[8],
+        rows_per_sec:values[9],
+        cache_hit_pct:values[10],
+        active_sessions:values[11],
+        database_size_bytes:values[12]
+      };
+      metricSamples.push(sample);
+      return { rows:[sample] };
+    }
+    if (query.includes("WITH windowed AS")) return { rows:metricSamples };
+    if (query.includes("DELETE FROM resource.postgres_metric_samples")) return { rows:[] };
     if (query.includes("INSERT INTO public.app_state")) {
       storedState = JSON.parse(values[0]);
       return { rows: [] };
@@ -193,6 +229,24 @@ test("validates and persists topology layout and auto-layout updates", async () 
   const issues = await fetch(`${baseUrl}/api/v1/topology/nodes/${testNodeId}/issues`);
   assert.equal(issues.status, 200);
   assert.deepEqual((await issues.json()).issues, []);
+});
+
+test("returns persisted live PostgreSQL metrics and validates chart ranges", async () => {
+  const invalidRange = await fetch(`${baseUrl}/api/v1/metrics/postgres?range=all-time`);
+  assert.equal(invalidRange.status, 400);
+
+  const response = await fetch(`${baseUrl}/api/v1/metrics/postgres?range=1h`);
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(result.source.type, "postgresql");
+  assert.equal(result.source.database, "dbmonitoring");
+  assert.equal(result.current.activeSessions, 3);
+  assert.equal(result.metrics.length, 1);
+  assert.equal(metricSamples.length, 1);
+  assert.equal(typeof result.current.hostMemoryPct, "number");
+
+  const invalidCustomRange = await fetch(`${baseUrl}/api/v1/metrics/postgres?from=invalid&to=invalid`);
+  assert.equal(invalidCustomRange.status, 400);
 });
 
 test("serves the app entry point and direct metric routes", async () => {
