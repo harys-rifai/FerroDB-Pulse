@@ -53,6 +53,9 @@ async function collectPostgres(database, credentials, sharedPool, applicationDat
     database:database.dbName,
     user:credentials.username,
     password:credentials.password,
+    ssl:database.config?.sslMode && database.config.sslMode !== "disable"
+      ? { rejectUnauthorized:database.config.sslMode === "verify-full" }
+      : false,
     connectionTimeoutMillis:timeoutMs,
     query_timeout:timeoutMs
   });
@@ -85,6 +88,9 @@ async function collectMysql(database, credentials, timeoutMs) {
     password:credentials.password,
     database:database.dbName,
     connectTimeout:timeoutMs,
+    ssl:database.config?.sslMode && database.config.sslMode !== "disable"
+      ? { rejectUnauthorized:database.config.sslMode === "verify-full" }
+      : undefined,
     enableKeepAlive:false
   });
   try {
@@ -124,6 +130,7 @@ async function collectRedis(database, credentials, timeoutMs) {
     socket:{
       host:database.host,
       port:database.port,
+      tls:database.config?.tls === true,
       connectTimeout:timeoutMs,
       reconnectStrategy:false
     }
@@ -194,7 +201,8 @@ async function collectSqlServer(database, credentials, timeoutMs) {
     pool:{ min:0, max:1, idleTimeoutMillis:timeoutMs },
     options:{
       encrypt:database.isSaas === true,
-      trustServerCertificate:config.trustServerCertificate === true
+      trustServerCertificate:config.trustServerCertificate === true,
+      ...(config.instanceName ? { instanceName:config.instanceName } : {})
     }
   });
   try {

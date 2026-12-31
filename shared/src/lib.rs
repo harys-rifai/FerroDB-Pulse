@@ -16,6 +16,7 @@ pub struct DatabaseInventory {
     pub status: Option<String>,
     pub is_saas: Option<bool>,
     pub is_active: Option<bool>,
+    pub config: Option<Value>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -47,6 +48,17 @@ pub struct MetricPoint {
 pub struct LoginRequest {
     pub username: String,
     pub password: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserWriteRequest {
+    pub name: Option<String>,
+    pub username: String,
+    pub email: Option<String>,
+    pub role: String,
+    pub status: String,
+    pub password: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -873,13 +873,18 @@ function renderInventoryTable(list) {
   const tbody = document.getElementById("inventoryTable");
   if (!tbody) return;
   const canManage = ["ADMIN","DBA"].includes(currentSessionRole());
-  tbody.innerHTML = list.map(db => `<tr>
-    <td><div class="db-name"><button class="db-logo ${databaseAlertClass(db.id)}" data-detail="${db.id}">${dbIcons[db.type] || dbIcons.MYSQL}</button><div><strong>${db.name}</strong><small>${db.dbName}</small></div></div></td>
-    <td><span class="host">${db.host}:${db.port}</span></td><td><span class="engine-badge">${db.type}</span></td>
-    <td>${canManage ? `<button class="toggle ${db.isActive === false ? "" : "on"}" data-monitor="${db.id}"><span></span>${db.isActive === false ? "Paused" : "Enabled"}</button>` : db.isActive === false ? "Paused" : "Enabled"}</td><td>Just now</td>
-    <td><span class="status ${db.status.toLowerCase()}">${db.status}</span></td>
-    <td><div class="row-actions ${canManage ? "" : "hidden"}"><button class="table-action" data-edit="${db.id}">Edit</button><button class="table-action danger" data-delete="${db.id}">Delete</button></div></td>
-  </tr>`).join("");
+  tbody.innerHTML = list.map(db => {
+    const live = liveDatabaseMetrics.get(db.id);
+    const status = db.isActive === false ? "PAUSED" : live?.status || "CHECKING";
+    const checkedAt = live?.checkedAt ? new Date(live.checkedAt).toLocaleString() : "Not checked yet";
+    return `<tr>
+      <td><div class="db-name"><button class="db-logo ${databaseAlertClass(db.id)}" data-detail="${db.id}">${dbIcons[db.type] || dbIcons.MYSQL}</button><div><strong>${db.name}</strong><small>${db.dbName}</small></div></div></td>
+      <td><span class="host">${db.host}:${db.port}</span></td><td><span class="engine-badge">${db.type}</span></td>
+      <td>${canManage ? `<button class="toggle ${db.isActive === false ? "" : "on"}" data-monitor="${db.id}"><span></span>${db.isActive === false ? "Paused" : "Enabled"}</button>` : db.isActive === false ? "Paused" : "Enabled"}</td><td title="${escapeTopologyText(live?.error || "")}">${checkedAt}</td>
+      <td><span class="status ${status.toLowerCase()}" title="${escapeTopologyText(live?.error || "")}">${status}</span></td>
+      <td><div class="row-actions ${canManage ? "" : "hidden"}"><button class="table-action" data-edit="${db.id}">Edit</button><button class="table-action danger" data-delete="${db.id}">Delete</button></div></td>
+    </tr>`;
+  }).join("");
   document.getElementById("inventoryCount").textContent = `Showing ${list.length} of ${databases.length} databases`;
   tbody.querySelectorAll("[data-detail]").forEach(button => button.addEventListener("click", () => openDetail(Number(button.dataset.detail))));
   tbody.querySelectorAll("[data-monitor]").forEach(button => button.addEventListener("click", () => {
@@ -1632,11 +1637,11 @@ function openDatabaseForm(db = null) {
       <label class="check-row full"><input id="databaseSaas" type="checkbox" ${db?.isSaas ? "checked" : ""}><span><strong>Cloud / SaaS instance</strong><small>Hosted database service</small></span></label>
       <label class="check-row full"><input id="databaseActive" type="checkbox" ${db?.isActive === false ? "" : "checked"}><span><strong>Active monitoring</strong><small>Include in collector polling</small></span></label>
       <div id="engineFields" class="form-field full"></div>
-      <div class="form-field"><label>Username</label><input id="formUsername" placeholder="monitor_user"></div>
-      <div class="form-field"><label>Password</label><input id="formPassword" type="password" placeholder="${isEdit ? "•••••••• (stored)" : "Enter password"}"></div>
+      <div class="form-field"><label>Username</label><input id="formUsername" placeholder="${isEdit ? "Leave blank to keep stored" : "monitor_user"}"></div>
+      <div class="form-field"><label>Password</label><input id="formPassword" type="password" placeholder="${isEdit ? "Leave blank to keep stored" : "Enter password"}" autocomplete="new-password"></div>
       <div class="form-field full"><label>Connection notes</label><textarea id="formNotes" placeholder="Optional configuration notes"></textarea></div>
     </div>
-    <div class="modal-footer"><button class="cancel">Cancel</button><button id="testDatabaseConnection" class="cancel">Test connection (demo)</button><button class="save" disabled>Save database</button></div>`;
+    <div class="modal-footer"><button class="cancel">Cancel</button><button id="testDatabaseConnection" class="cancel">Test connection</button><button class="save">Save database</button></div>`;
   backdrop.classList.remove("hidden");
   modal.querySelector(".modal-close").addEventListener("click", closeModal);
   modal.querySelector(".cancel").addEventListener("click", closeModal);
@@ -1663,19 +1668,15 @@ function openDatabaseForm(db = null) {
         <div class="form-field oracle-wallet ${config.protocol === "tcps" ? "" : "hidden"}"><label>Wallet / CA certificate (PEM)</label><textarea id="oracleWallet" placeholder="Paste wallet or CA PEM for TCPS">${config.hasWallet ? "•••••••• (stored — leave blank to keep)" : ""}</textarea></div>
       </div>`;
     } else if (selected === "REDIS") {
-      fields = `<div class="form-grid"><div class="form-field"><label>Redis DB index</label><input id="redisIndex" type="number" min="0" max="15" value="${db?.type === selected ? db.dbName.replace("db-","") : "0"}"></div><label class="check-row"><input type="checkbox"><span><strong>Enable TLS</strong><small>Use a secure Redis connection</small></span></label></div>`;
+      fields = `<div class="form-grid"><div class="form-field"><label>Redis DB index</label><input id="redisIndex" type="number" min="0" max="15" value="${db?.type === selected ? db.dbName.replace("db-","") : "0"}"></div><label class="check-row"><input id="redisTls" type="checkbox" ${config.tls ? "checked" : ""}><span><strong>Enable TLS</strong><small>Use a secure Redis connection</small></span></label></div>`;
     } else if (selected === "MONGODB") {
-      fields = `<div class="form-grid"><div class="form-field"><label>Database name</label><input id="mongoDbName" value="${db?.type === selected ? db.dbName : ""}" placeholder="analytics"></div><div class="form-field"><label>Auth source</label><input value="admin"></div><label class="check-row"><input type="checkbox"><span><strong>Use SRV</strong><small>mongodb+srv:// connection</small></span></label></div>`;
+      fields = `<div class="form-grid"><div class="form-field"><label>Database name</label><input id="mongoDbName" value="${db?.type === selected ? db.dbName : ""}" placeholder="analytics"></div><div class="form-field"><label>Auth source</label><input id="mongoAuthSource" value="${config.authSource || "admin"}"></div><label class="check-row"><input id="mongoTls" type="checkbox" ${config.tls ? "checked" : ""}><span><strong>Enable TLS</strong><small>Use a secure MongoDB connection</small></span></label></div>`;
     } else if (selected === "SQLSERVER") {
-      fields = `<div class="form-grid"><div class="form-field"><label>Database name</label><input id="sqlDbName" value="${db?.type === selected ? db.dbName : ""}" placeholder="ERP_PROD"></div><div class="form-field"><label>Instance name</label><input placeholder="Optional"></div><label class="check-row"><input type="checkbox"><span><strong>Trust server certificate</strong><small>Allow local development certificates</small></span></label></div>`;
+      fields = `<div class="form-grid"><div class="form-field"><label>Database name</label><input id="sqlDbName" value="${db?.type === selected ? db.dbName : ""}" placeholder="ERP_PROD"></div><div class="form-field"><label>Instance name</label><input id="sqlInstanceName" value="${config.instanceName || ""}" placeholder="Optional"></div><label class="check-row"><input id="sqlTrustCertificate" type="checkbox" ${config.trustServerCertificate ? "checked" : ""}><span><strong>Trust server certificate</strong><small>Allow local development certificates</small></span></label></div>`;
     } else {
-      fields = `<div class="form-grid"><div class="form-field"><label>${selected === "POSTGRES" ? "Database name" : "Schema / database"}</label><input id="standardDbName" value="${db?.type === selected ? db.dbName : ""}" placeholder="production"></div><div class="form-field"><label>SSL mode</label><select><option>disable</option><option>require</option><option>verify-full</option></select></div></div>`;
+      fields = `<div class="form-grid"><div class="form-field"><label>${selected === "POSTGRES" ? "Database name" : "Schema / database"}</label><input id="standardDbName" value="${db?.type === selected ? db.dbName : ""}" placeholder="production"></div><div class="form-field"><label>SSL mode</label><select id="databaseSslMode"><option value="disable" ${config.sslMode === "disable" || !config.sslMode ? "selected" : ""}>disable</option><option value="require" ${config.sslMode === "require" ? "selected" : ""}>require</option><option value="verify-full" ${config.sslMode === "verify-full" ? "selected" : ""}>verify-full</option></select></div></div>`;
     }
     engineFields.innerHTML = fields;
-    engineFields.querySelectorAll("input, select, textarea").forEach(field => {
-      field.addEventListener("input", () => { modal.querySelector(".save").disabled = true; });
-      field.addEventListener("change", () => { modal.querySelector(".save").disabled = true; });
-    });
     if (selected === "ORACLE") {
       const identifier = modal.querySelector("#oracleIdentifier");
       const protocol = modal.querySelector("#oracleProtocol");
@@ -1704,63 +1705,24 @@ function openDatabaseForm(db = null) {
     }
   }
   updateEngineFields();
-  modal.querySelectorAll(".form-body input, .form-body select, .form-body textarea").forEach(field => {
-    field.addEventListener("input", () => { modal.querySelector(".save").disabled = true; });
-    field.addEventListener("change", () => { modal.querySelector(".save").disabled = true; });
-  });
   type.addEventListener("change", () => {
     updateEngineFields();
-    modal.querySelector(".save").disabled = true;
   });
-  modal.querySelector("#testDatabaseConnection").addEventListener("click", () => {
-    const name = modal.querySelector("#formName").value.trim();
-    const host = modal.querySelector("#formHost").value.trim();
+  function currentDatabaseForm() {
+    const selected = type.value;
     const port = Number(modal.querySelector("#formPort").value);
-    if (!name || !host || !Number.isInteger(port) || port < 1 || port > 65535) {
-      toast("Enter a database name, host, and valid port first");
-      return;
-    }
-    if (type.value === "ORACLE") {
-      const identifierValue = modal.querySelector("#oracleIdentifierValue").value.trim();
-      const wallet = modal.querySelector("#oracleWallet");
-      const username = modal.querySelector("#formUsername").value.trim();
-      const password = modal.querySelector("#formPassword").value;
-      const slowLimit = Number(modal.querySelector("#oracleSlowLimit").value);
-      if (!identifierValue) { toast("Oracle service name or SID is required"); return; }
-      if (!Number.isInteger(slowLimit) || slowLimit < 1 || slowLimit > 100) { toast("Slow SQL limit must be between 1 and 100"); return; }
-      if (!username && !isEdit) { toast("Oracle monitoring username is required"); return; }
-      if (!password && !isEdit) { toast("Oracle password is required for a new connection"); return; }
-      if (modal.querySelector("#oracleProtocol").value === "tcps" && wallet && !wallet.value.trim() && !db?.config?.hasWallet) {
-        toast("A wallet or CA certificate is required for TCPS");
-        return;
-      }
-    }
-    if (type.value === "REDIS") {
-      const index = Number(modal.querySelector("#redisIndex").value);
-      if (!Number.isInteger(index) || index < 0 || index > 15) { toast("Redis database index must be from 0 to 15"); return; }
-    }
-    modal.querySelector(".save").disabled = false;
-    toast("Configuration validated. Live database connectivity is not configured in this demo.");
-  });
-  modal.querySelector(".save").addEventListener("click", () => {
-    if (modal.querySelector(".save").disabled) {
-      toast("Test the connection configuration before saving");
-      return;
-    }
-    const name = modal.querySelector("#formName").value.trim();
-    const host = modal.querySelector("#formHost").value.trim();
-    if (!name) { modal.querySelector("#formName").focus(); toast("Database name is required"); return; }
-    if (!host) { modal.querySelector("#formHost").focus(); toast("Host or endpoint is required"); return; }
-    const dbNameInput = modal.querySelector("#redisIndex") || modal.querySelector("#oracleIdentifierValue") || modal.querySelector("#mongoDbName") || modal.querySelector("#sqlDbName") || modal.querySelector("#standardDbName");
-    const dbName = type.value === "REDIS" ? `db-${dbNameInput.value}` : (dbNameInput ? dbNameInput.value : db?.dbName || "default");
-    if (!dbName) { toast("Database name or index is required"); return; }
+    const databaseNameInput = modal.querySelector("#redisIndex") ||
+      modal.querySelector("#oracleIdentifierValue") ||
+      modal.querySelector("#mongoDbName") ||
+      modal.querySelector("#sqlDbName") ||
+      modal.querySelector("#standardDbName");
+    const rawDbName = databaseNameInput?.value.trim() || (isEdit && db.type === selected ? db.dbName : "");
+    const dbName = selected === "REDIS" ? `db-${rawDbName}` : rawDbName;
     let config = {};
-    if (type.value === "ORACLE") {
+    if (selected === "ORACLE") {
       config = {
         deployment:modal.querySelector("#oracleDeployment").value,
         identifier:modal.querySelector("#oracleIdentifier").value,
-        service_name:modal.querySelector("#oracleIdentifier").value === "service_name" ? dbName : null,
-        sid:modal.querySelector("#oracleIdentifier").value === "sid" ? dbName : null,
         tns:modal.querySelector("#oracleTns").value.trim() || null,
         protocol:modal.querySelector("#oracleProtocol").value,
         sysdba:modal.querySelector("#oracleSysdba").checked,
@@ -1770,18 +1732,149 @@ function openDatabaseForm(db = null) {
         pollInterval:Number(modal.querySelector("#oraclePoll").value),
         hasWallet:Boolean(modal.querySelector("#oracleWallet")?.value.trim() || db?.config?.hasWallet)
       };
+    } else if (selected === "REDIS") {
+      config = { dbIndex:Number(rawDbName), tls:modal.querySelector("#redisTls").checked };
+    } else if (selected === "MONGODB") {
+      config = {
+        authSource:modal.querySelector("#mongoAuthSource").value.trim() || "admin",
+        tls:modal.querySelector("#mongoTls").checked
+      };
+    } else if (selected === "SQLSERVER") {
+      config = {
+        instanceName:modal.querySelector("#sqlInstanceName").value.trim() || null,
+        trustServerCertificate:modal.querySelector("#sqlTrustCertificate").checked
+      };
+    } else {
+      config = { sslMode:modal.querySelector("#databaseSslMode").value };
+    }
+    return {
+      database:{
+        ...(isEdit ? { id:db.id } : {}),
+        name:modal.querySelector("#formName").value.trim(),
+        type:selected,
+        host:modal.querySelector("#formHost").value.trim(),
+        port,
+        dbName,
+        isSaas:modal.querySelector("#databaseSaas").checked,
+        isActive:modal.querySelector("#databaseActive").checked,
+        config
+      },
+      username:modal.querySelector("#formUsername").value.trim(),
+      password:modal.querySelector("#formPassword").value,
+      config
+    };
+  }
+  modal.querySelector("#testDatabaseConnection").addEventListener("click", async event => {
+    const button = event.currentTarget;
+    const form = currentDatabaseForm();
+    const { name, host, port, dbName, type:engine } = form.database;
+    if (!name || !host || !Number.isInteger(port) || port < 1 || port > 65535 || !dbName) {
+      toast("Enter the database name, host, port, and database identifier first");
+      return;
+    }
+    if (form.username && !form.password) {
+      toast("Enter the password when changing the monitoring username");
+      return;
+    }
+    if (engine === "ORACLE") {
+      if (!Number.isInteger(form.config.slowSqlLimit) || form.config.slowSqlLimit < 1 || form.config.slowSqlLimit > 100) {
+        toast("Slow SQL limit must be between 1 and 100");
+        return;
+      }
+      if (form.config.protocol === "tcps" && !form.config.hasWallet) {
+        toast("A wallet or CA certificate is required for Oracle TCPS");
+        return;
+      }
+    }
+    if (engine === "REDIS" && (!Number.isInteger(form.config.dbIndex) || form.config.dbIndex < 0 || form.config.dbIndex > 15)) {
+      toast("Redis database index must be from 0 to 15");
+      return;
+    }
+    button.disabled = true;
+    try {
+      const response = await fetch("/api/v1/databases/test-connection", {
+        method:"POST",
+        headers:{ "Content-Type":"application/json" },
+        body:JSON.stringify({
+          database:form.database,
+          ...(form.password ? { credentials:{ username:form.username || undefined, password:form.password } } : {})
+        })
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || `Connection test failed with HTTP ${response.status}`);
+      toast(`Connection successful · ${Number(result.connections).toLocaleString()} connections`);
+    } catch (error) {
+      toast(error.message || "Connection test failed");
+    } finally {
+      button.disabled = false;
+    }
+  });
+  modal.querySelector(".save").addEventListener("click", async () => {
+    const form = currentDatabaseForm();
+    const { name, host, port, dbName } = form.database;
+    if (!name) { modal.querySelector("#formName").focus(); toast("Database name is required"); return; }
+    if (!host) { modal.querySelector("#formHost").focus(); toast("Host or endpoint is required"); return; }
+    if (!Number.isInteger(port) || port < 1 || port > 65535) { modal.querySelector("#formPort").focus(); toast("A valid target port is required"); return; }
+    if (!dbName) { toast("Database name or index is required"); return; }
+    if (form.username && !form.password) {
+      modal.querySelector("#formPassword").focus();
+      toast("Enter the password to save monitoring credentials");
+      return;
+    }
+    if (form.password && form.password.length > 4096) {
+      modal.querySelector("#formPassword").focus();
+      toast("Password must be no longer than 4096 characters");
+      return;
     }
     if (isEdit) {
-      Object.assign(db, { name, type:type.value, host, port:Number(modal.querySelector("#formPort").value), dbName, isSaas:modal.querySelector("#databaseSaas").checked, isActive:modal.querySelector("#databaseActive").checked, config });
-      recordAudit("UPDATE_DATABASE", name, "Database configuration updated");
+      Object.assign(db, {
+        ...form.database,
+        connections:null,
+        tps:"0",
+        status:"CHECKING"
+      });
     } else {
-      databases.unshift({ id:Date.now(), name, type:type.value, host, port:Number(modal.querySelector("#formPort").value), dbName, connections:0, tps:"0", status:"UP", isSaas:modal.querySelector("#databaseSaas").checked, isActive:modal.querySelector("#databaseActive").checked, config });
-      recordAudit("CREATE_DATABASE", name, "Database added to inventory");
+      db = {
+        id:Date.now(),
+        ...form.database,
+        connections:null,
+        tps:"0",
+        status:"CHECKING"
+      };
+      databases.unshift(db);
     }
-    renderDatabaseTable();
+    recordAudit(isEdit ? "UPDATE_DATABASE" : "CREATE_DATABASE", name,
+      isEdit ? "Database configuration updated" : "Database added to inventory");
+    try {
+      await stateSaveQueue;
+    } catch (error) {
+      console.error("Could not save database inventory:", error);
+      toast("Database inventory could not be saved.");
+      return;
+    }
+    if (form.password) {
+      try {
+        const response = await fetch(`/api/v1/databases/${db.id}/credentials`, {
+          method:"PUT",
+          headers:{ "Content-Type":"application/json" },
+          body:JSON.stringify({ username:form.username || undefined, password:form.password })
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || `Credential save failed with HTTP ${response.status}`);
+      } catch (error) {
+        console.error("Could not save encrypted target credentials:", error);
+        closeModal();
+        renderDatabaseTable();
+        if (!document.getElementById("databaseView").classList.contains("hidden")) renderDatabasesPage();
+        toast(`Inventory saved, but credentials were not saved: ${error.message}`);
+        return;
+      }
+    }
     closeModal();
-    if (document.getElementById("databaseView").classList.contains("hidden") === false) renderDatabasesPage();
-    toast(isEdit ? "Database updated successfully" : "Database added (demo mode)");
+    renderDatabaseTable();
+    if (!document.getElementById("databaseView").classList.contains("hidden")) renderDatabasesPage();
+    await refreshLiveDatabaseMetrics(true);
+    toast(isEdit ? "Database updated successfully" : "Database added successfully");
   });
 }
 
