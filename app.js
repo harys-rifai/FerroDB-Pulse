@@ -48,13 +48,21 @@ let auditLogs = [
   { at:"2026-12-31 09:22:39", actor:"Harys", action:"ACKNOWLEDGE_ALERT", target:"customer-db", detail:"High memory utilization acknowledged", level:"warning" },
   { at:"2026-12-31 08:18:02", actor:"Alex Morgan", action:"CREATE_USER", target:"sarah.chen@ferrodb.local", detail:"Created DBA account", level:"info" }
 ];
+let appSettings = {
+  collector: { pollInterval:"60 seconds", connectionTimeout:5000, queryTimeout:8000, rawMetricRetention:90, historicalRollup:"1m → 5m → 1h → 1d" },
+  notifications: { email:true, slack:true, telegram:false, webhook:false, webhookUrl:"", retryPolicy:"Exponential backoff · 5 attempts" }
+};
 let currentNavView = "dashboard";
 let detailReturnView = "dashboard";
 let selectedMetricRange = "1h";
+let applicationStateLoaded = false;
+let stateSaveQueue = Promise.resolve();
 
 const loginPage = document.getElementById("loginPage");
 const app = document.getElementById("app");
 const sessionKey = "ferrodb_pulse_session";
+const demoStateKey = "ferrodb_pulse_demo_state";
+let applicationStateBackendAvailable = false;
 function currentSessionRole() {
   const session = JSON.parse(localStorage.getItem(sessionKey) || "{}");
   return users.find(user => user.username === session.username || user.email === session.username)?.role || session.role || "VIEWER";
@@ -99,6 +107,106 @@ function restoreSession() {
   }
 }
 
+function applicationStateSnapshot() {
+  return { databases, users, alerts, alertRules, maintenanceWindows, auditLogs, settings:appSettings };
+}
+
+function saveApplicationState() {
+  if (!applicationStateLoaded) return Promise.resolve();
+  const snapshot = JSON.stringify(applicationStateSnapshot());
+  if (!applicationStateBackendAvailable) {
+    localStorage.setItem(demoStateKey, snapshot);
+    return Promise.resolve();
+  }
+  stateSaveQueue = stateSaveQueue.catch(() => {}).then(async () => {
+    const response = await fetch("/api/v1/state", {
+      method:"PUT",
+      headers:{ "Content-Type":"application/json" },
+      body:snapshot,
+      keepalive:true
+    });
+    if (!response.ok) throw new Error(`State save failed with HTTP ${response.status}`);
+  });
+  stateSaveQueue.catch(error => {
+    console.error("Could not save application data to PostgreSQL:", error);
+    toast("Could not save data to PostgreSQL. Check the server connection.");
+  });
+  return stateSaveQueue;
+}
+
+async function initializeApplicationState() {
+  let savedState;
+  let version;
+  try {
+    const [stateResponse, versionResponse] = await Promise.all([
+      fetch("/api/v1/state"),
+      fetch("/api/v1/version")
+    ]);
+    if (!stateResponse.ok || !versionResponse.ok) {
+      throw new Error(`Application data API returned HTTP ${!stateResponse.ok ? stateResponse.status : versionResponse.status}`);
+    }
+    savedState = await stateResponse.json();
+    version = await versionResponse.json();
+    applicationStateBackendAvailable = true;
+  } catch (error) {
+    console.error("Could not load server-side application data; using browser demo storage:", error);
+    const localState = localStorage.getItem(demoStateKey);
+    if (localState) {
+      savedState = JSON.parse(localState);
+      if (!savedState ||
+          !Array.isArray(savedState.databases) ||
+          !Array.isArray(savedState.users) ||
+          !Array.isArray(savedState.alerts) ||
+          !Array.isArray(savedState.alertRules) ||
+          !Array.isArray(savedState.maintenanceWindows) ||
+          !Array.isArray(savedState.auditLogs) ||
+          !savedState.settings ||
+          typeof savedState.settings !== "object") {
+        throw new Error("Stored browser demo data is invalid");
+      }
+    }
+    version = { version:"Browser demo" };
+    toast("Server storage unavailable; changes will be saved in this browser.");
+  }
+  if (savedState) {
+    databases = savedState.databases;
+    users = savedState.users;
+    alerts = savedState.alerts;
+    alertRules = savedState.alertRules;
+    maintenanceWindows = savedState.maintenanceWindows;
+    auditLogs = savedState.auditLogs;
+    appSettings = {
+      ...appSettings,
+      ...savedState.settings,
+      collector: { ...appSettings.collector, ...savedState.settings.collector },
+      notifications: { ...appSettings.notifications, ...savedState.settings.notifications }
+    };
+  }
+
+  applicationStateLoaded = true;
+  if (!savedState) await saveApplicationState();
+  document.getElementById("appVersion").textContent = version.version;
+  renderDatabaseTable();
+  updateAlertBadge();
+  restoreSession();
+
+  const detailRoute = window.location.pathname.match(/^\/databases\/(\d+)\/metrics$/);
+  if (detailRoute && !app.classList.contains("hidden")) {
+    const params = new URLSearchParams(window.location.search);
+    const range = params.get("range");
+    if (range && ["1m","15m","1h","24h","7d","30d","90d"].includes(range)) selectedMetricRange = range;
+    else if (params.has("from") && params.has("to")) selectedMetricRange = "custom";
+    const routeDb = databases.find(item => item.id === Number(detailRoute[1]));
+    if (routeDb) renderDetailPage(routeDb, false);
+  }
+}
+
+const applicationStateReady = initializeApplicationState();
+applicationStateReady.catch(error => {
+  console.error("Could not initialize application data:", error);
+  toast("Could not load data from PostgreSQL. Check DATABASE_URL and the server.");
+});
+
 document.getElementById("togglePassword").addEventListener("click", () => {
   const input = document.getElementById("loginPassword");
   input.type = input.type === "password" ? "text" : "password";
@@ -107,8 +215,14 @@ document.getElementById("loginForm").addEventListener("submit", (event) => {
   event.preventEventDefault;
 });
 // Keep submit behavior explicit to avoid browser validation surprises.
-document.getElementById("loginForm").onsubmit = (event) => {
+document.getElementById("loginForm").onsubmit = async (event) => {
   event.preventDefault();
+  try {
+    await applicationStateReady;
+  } catch {
+    toast("Sign-in is unavailable because application data could not be loaded.");
+    return;
+  }
   const button = event.currentTarget.querySelector(".sign-in");
   const username = document.getElementById("loginName").value.trim();
   const password = document.getElementById("loginPassword").value;
@@ -162,18 +276,6 @@ function refreshAlertDatabaseIndicators() {
   renderDatabaseTable();
   if (currentNavView === "databases") renderDatabasesPage();
 }
-renderDatabaseTable();
-updateAlertBadge();
-restoreSession();
-const detailRoute = window.location.pathname.match(/^\/databases\/(\d+)\/metrics$/);
-if (detailRoute && !app.classList.contains("hidden")) {
-const rangeParam = new URLSearchParams(window.location.search).get("range");
-if (rangeParam && ["1m","15m","1h","24h","7d","30d","90d"].includes(rangeParam)) selectedMetricRange = rangeParam;
-if (new URLSearchParams(window.location.search).has("from") && new URLSearchParams(window.location.search).has("to")) selectedMetricRange = "custom";
-  const routeDb = databases.find(item => item.id === Number(detailRoute[1]));
-  if (routeDb) renderDetailPage(routeDb, false);
-}
-
 function applyDashboardFilters() {
   const value = document.getElementById("databaseSearch").value.toLowerCase();
   const status = document.getElementById("dashboardStatusFilter").value;
@@ -283,19 +385,25 @@ function renderDatabasesPage() {
 function renderInventoryTable(list) {
   const tbody = document.getElementById("inventoryTable");
   if (!tbody) return;
+  const canManage = ["ADMIN","DBA"].includes(currentSessionRole());
   tbody.innerHTML = list.map(db => `<tr>
     <td><div class="db-name"><button class="db-logo ${databaseAlertClass(db.id)}" data-detail="${db.id}">${dbIcons[db.type] || dbIcons.MYSQL}</button><div><strong>${db.name}</strong><small>${db.dbName}</small></div></div></td>
     <td><span class="host">${db.host}:${db.port}</span></td><td><span class="engine-badge">${db.type}</span></td>
-    <td><button class="toggle ${db.isActive === false ? "" : "on"}" data-monitor="${db.id}"><span></span>${db.isActive === false ? "Paused" : "Enabled"}</button></td><td>Just now</td>
+    <td>${canManage ? `<button class="toggle ${db.isActive === false ? "" : "on"}" data-monitor="${db.id}"><span></span>${db.isActive === false ? "Paused" : "Enabled"}</button>` : db.isActive === false ? "Paused" : "Enabled"}</td><td>Just now</td>
     <td><span class="status ${db.status.toLowerCase()}">${db.status}</span></td>
-    <td><div class="row-actions ${["ADMIN","DBA"].includes(currentSessionRole()) ? "" : "hidden"}"><button class="table-action" data-edit="${db.id}">Edit</button><button class="table-action danger" data-delete="${db.id}">Delete</button></div></td>
+    <td><div class="row-actions ${canManage ? "" : "hidden"}"><button class="table-action" data-edit="${db.id}">Edit</button><button class="table-action danger" data-delete="${db.id}">Delete</button></div></td>
   </tr>`).join("");
   document.getElementById("inventoryCount").textContent = `Showing ${list.length} of ${databases.length} databases`;
   tbody.querySelectorAll("[data-detail]").forEach(button => button.addEventListener("click", () => openDetail(Number(button.dataset.detail))));
   tbody.querySelectorAll("[data-monitor]").forEach(button => button.addEventListener("click", () => {
+    if (!["ADMIN","DBA"].includes(currentSessionRole())) {
+      toast("Only administrators and DBAs can change monitoring");
+      return;
+    }
     const db = databases.find(item => item.id === Number(button.dataset.monitor));
     if (db) {
       db.isActive = db.isActive === false;
+      saveApplicationState();
       renderDatabasesPage();
       toast(db.isActive ? "Monitoring resumed" : "Monitoring paused");
     }
@@ -369,6 +477,7 @@ function recordAudit(action, target, detail, level = "info", actorOverride = nul
     level
   });
   auditLogs = auditLogs.slice(0, 100);
+  saveApplicationState();
   if (currentNavView === "audit") renderAuditPage();
 }
 
@@ -469,6 +578,7 @@ function renderAlertTable(list) {
       const affectedAlerts = alerts.filter(item => item.databaseId === alert.databaseId && item.state === "Firing");
       const silenceUntil = new Date(Date.now() + minutes * 60000).toLocaleTimeString([], { hour:"2-digit", minute:"2-digit" });
       affectedAlerts.forEach(item => { item.state = "Silenced"; item.silenceUntil = silenceUntil; });
+      saveApplicationState();
       updateAlertBadge();
       refreshAlertDatabaseIndicators();
       renderAlertsPage();
@@ -477,6 +587,7 @@ function renderAlertTable(list) {
         affectedAlerts.forEach(item => {
           if (item.state === "Silenced") { item.state = "Firing"; item.silenceUntil = null; }
         });
+        saveApplicationState();
         updateAlertBadge();
         refreshAlertDatabaseIndicators();
         if (!document.getElementById("databaseView").classList.contains("hidden") && document.getElementById("pageTitle").textContent === "Alerts") renderAlertsPage();
@@ -679,30 +790,55 @@ function openAlertRuleForm(rule = null) {
 
 function renderSettingsPage() {
   const view = document.getElementById("databaseView");
+  const collector = appSettings.collector;
+  const notifications = appSettings.notifications;
   view.innerHTML = `${pageHeader("System settings", "Configure collection, retention, and notifications", "", "")}
     <section class="settings-grid">
       <form class="settings-card" id="collectorSettings">
         <h2>Collector configuration</h2>
-        <div class="form-field"><label>Poll interval</label><select><option>60 seconds</option><option>30 seconds</option><option>5 minutes</option></select></div>
-        <div class="form-field"><label>Connection timeout</label><input type="number" value="5000"><small>Milliseconds</small></div>
-        <div class="form-field"><label>Query timeout</label><input type="number" value="8000"><small>Milliseconds</small></div>
-        <div class="form-field"><label>Raw metric retention</label><input type="number" value="90"><small>Days · older metrics are downsampled</small></div>
-        <div class="form-field"><label>Historical rollup</label><select><option>1m → 5m → 1h → 1d</option><option>Keep raw metrics only</option></select></div>
+        <div class="form-field"><label>Poll interval</label><select id="collectorPoll"><option ${collector.pollInterval === "60 seconds" ? "selected" : ""}>60 seconds</option><option ${collector.pollInterval === "30 seconds" ? "selected" : ""}>30 seconds</option><option ${collector.pollInterval === "5 minutes" ? "selected" : ""}>5 minutes</option></select></div>
+        <div class="form-field"><label>Connection timeout</label><input id="collectorConnectionTimeout" type="number" value="${collector.connectionTimeout}"><small>Milliseconds</small></div>
+        <div class="form-field"><label>Query timeout</label><input id="collectorQueryTimeout" type="number" value="${collector.queryTimeout}"><small>Milliseconds</small></div>
+        <div class="form-field"><label>Raw metric retention</label><input id="collectorRetention" type="number" value="${collector.rawMetricRetention}"><small>Days · older metrics are downsampled</small></div>
+        <div class="form-field"><label>Historical rollup</label><select id="collectorRollup"><option ${collector.historicalRollup === "1m → 5m → 1h → 1d" ? "selected" : ""}>1m → 5m → 1h → 1d</option><option ${collector.historicalRollup === "Keep raw metrics only" ? "selected" : ""}>Keep raw metrics only</option></select></div>
         <button type="submit" class="primary-button">Save collector settings</button>
       </form>
       <form class="settings-card" id="notificationSettings">
         <h2>Notifications</h2>
-        <label class="check-row"><input type="checkbox" checked><span><strong>Email alerts</strong><small>Send alerts to administrators</small></span></label>
-        <label class="check-row"><input type="checkbox" checked><span><strong>Slack notifications</strong><small>Post critical alerts to #database-alerts</small></span></label>
-        <label class="check-row"><input type="checkbox"><span><strong>Telegram</strong><small>Send notifications to a bot chat</small></span></label>
-        <label class="check-row"><input type="checkbox"><span><strong>Webhook</strong><small>Deliver alert events to an HTTPS endpoint</small></span></label>
-        <div class="form-field"><label>Webhook URL</label><input type="url" placeholder="https://example.com/alerts"></div>
-        <div class="form-field"><label>Retry policy</label><select><option>Exponential backoff · 5 attempts</option><option>3 attempts</option></select></div>
+        <label class="check-row"><input id="notifyEmail" type="checkbox" ${notifications.email ? "checked" : ""}><span><strong>Email alerts</strong><small>Send alerts to administrators</small></span></label>
+        <label class="check-row"><input id="notifySlack" type="checkbox" ${notifications.slack ? "checked" : ""}><span><strong>Slack notifications</strong><small>Post critical alerts to #database-alerts</small></span></label>
+        <label class="check-row"><input id="notifyTelegram" type="checkbox" ${notifications.telegram ? "checked" : ""}><span><strong>Telegram</strong><small>Send notifications to a bot chat</small></span></label>
+        <label class="check-row"><input id="notifyWebhook" type="checkbox" ${notifications.webhook ? "checked" : ""}><span><strong>Webhook</strong><small>Deliver alert events to an HTTPS endpoint</small></span></label>
+        <div class="form-field"><label>Webhook URL</label><input id="notifyWebhookUrl" type="url" value="${notifications.webhookUrl}" placeholder="https://example.com/alerts"></div>
+        <div class="form-field"><label>Retry policy</label><select id="notifyRetryPolicy"><option ${notifications.retryPolicy === "Exponential backoff · 5 attempts" ? "selected" : ""}>Exponential backoff · 5 attempts</option><option ${notifications.retryPolicy === "3 attempts" ? "selected" : ""}>3 attempts</option></select></div>
         <button type="submit" class="primary-button">Save notification settings</button>
       </form>
     </section>`;
-  document.getElementById("collectorSettings").addEventListener("submit", event => { event.preventDefault(); recordAudit("UPDATE_SETTINGS", "Collector", "Collection and retention settings updated"); toast("Collector settings saved"); });
-  document.getElementById("notificationSettings").addEventListener("submit", event => { event.preventDefault(); recordAudit("UPDATE_SETTINGS", "Notifications", "Notification preferences updated"); toast("Notification settings saved (demo only; no external delivery configured)"); });
+  document.getElementById("collectorSettings").addEventListener("submit", event => {
+    event.preventDefault();
+    appSettings.collector = {
+      pollInterval:document.getElementById("collectorPoll").value,
+      connectionTimeout:Number(document.getElementById("collectorConnectionTimeout").value),
+      queryTimeout:Number(document.getElementById("collectorQueryTimeout").value),
+      rawMetricRetention:Number(document.getElementById("collectorRetention").value),
+      historicalRollup:document.getElementById("collectorRollup").value
+    };
+    recordAudit("UPDATE_SETTINGS", "Collector", "Collection and retention settings updated");
+    toast("Collector settings saved");
+  });
+  document.getElementById("notificationSettings").addEventListener("submit", event => {
+    event.preventDefault();
+    appSettings.notifications = {
+      email:document.getElementById("notifyEmail").checked,
+      slack:document.getElementById("notifySlack").checked,
+      telegram:document.getElementById("notifyTelegram").checked,
+      webhook:document.getElementById("notifyWebhook").checked,
+      webhookUrl:document.getElementById("notifyWebhookUrl").value.trim(),
+      retryPolicy:document.getElementById("notifyRetryPolicy").value
+    };
+    recordAudit("UPDATE_SETTINGS", "Notifications", "Notification preferences updated");
+    toast("Notification settings saved (no external delivery configured)");
+  });
 }
 
 const backdrop = document.getElementById("modalBackdrop");
