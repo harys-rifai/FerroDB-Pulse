@@ -15,28 +15,102 @@ const testState = {
 let server;
 let baseUrl;
 let storedState = null;
+const testNodeId = "11111111-1111-4111-a111-111111111111";
+const topologyView = {
+  id:"view-id",
+  slug:"prod-core",
+  name:"Production core",
+  environment:"prod",
+  viewport:{ x:0, y:0, zoom:1 },
+  nodes:[{
+    id:testNodeId,
+    view_id:"view-id",
+    node_key:"inventory-db",
+    label:"Inventory DB",
+    node_type:"db",
+    engine:"MYSQL",
+    pos_x:20,
+    pos_y:30,
+    is_pinned:true,
+    health_status:"offline",
+    open_issues_cnt:1,
+    targetDatabaseId:7,
+    metadata_json:{ targetDatabaseId:7, throughput:0 }
+  }],
+  edges:[]
+};
 
 before(async () => {
+  const runQuery = async (query, values = []) => {
+    if (query.includes("SELECT state")) {
+      return { rows: storedState ? [{ state:storedState }] : [] };
+    }
+    if (query.includes("SELECT version")) {
+      return { rows: [{ version:values[0] }] };
+    }
+    if (query.includes("INSERT INTO public.app_state")) {
+      storedState = JSON.parse(values[0]);
+      return { rows: [] };
+    }
+    if (query.includes("FROM master.topology_views")) {
+      if (query.includes("SELECT slug, name, environment")) {
+        return { rows:[{ slug:topologyView.slug, name:topologyView.name, environment:topologyView.environment }] };
+      }
+      return { rows:[{
+        id:topologyView.id,
+        slug:topologyView.slug,
+        name:topologyView.name,
+        environment:topologyView.environment,
+        viewport_x:topologyView.viewport.x,
+        viewport_y:topologyView.viewport.y,
+        viewport_zoom:topologyView.viewport.zoom
+      }] };
+    }
+    if (query.includes("FROM master.topology_nodes")) {
+      if (query.includes("WHERE id = $1::uuid")) {
+        return { rows:topologyView.nodes.filter(node => node.id === values[0]) };
+      }
+      if (query.includes("AS node_id")) {
+        return { rows:topologyView.nodes.map(node => ({
+          node_id:node.id, pos_x:node.pos_x, pos_y:node.pos_y, is_pinned:node.is_pinned
+        })) };
+      }
+      return { rows:topologyView.nodes };
+    }
+    if (query.includes("FROM master.topology_edges")) {
+      return { rows:topologyView.edges };
+    }
+    throw new Error(`Unexpected test query: ${query}`);
+  };
   const pool = {
-    async query(query, values = []) {
-      if (query.includes("SELECT state")) {
-        return { rows: storedState ? [{ state:storedState }] : [] };
-      }
-      if (query.includes("SELECT version")) {
-        return { rows: [{ version:values[0] }] };
-      }
-      if (query.includes("INSERT INTO public.app_state")) {
-        storedState = JSON.parse(values[0]);
-        return { rows: [] };
-      }
-      if (query.includes("UPDATE public.app_state")) {
-        const slug = values[0];
-        const view = JSON.parse(values[1]);
-        storedState.topology ||= { views:{} };
-        storedState.topology.views[slug] = view;
-        return { rows:[{ id:1 }], rowCount:1 };
-      }
-      throw new Error(`Unexpected test query: ${query}`);
+    query:runQuery,
+    async connect() {
+      return {
+        async query(query, values = []) {
+          if (query === "BEGIN" || query === "COMMIT" || query === "ROLLBACK" ||
+              query.includes("INSERT INTO resource.topology_layout_history")) {
+            return { rows:[], rowCount:1 };
+          }
+          if (query.includes("SELECT id FROM master.topology_views")) return { rows:[{ id:topologyView.id }] };
+          if (query.includes("UPDATE master.topology_nodes")) {
+            const node = topologyView.nodes.find(item => item.id === values[3]);
+            if (!node) return { rowCount:0 };
+            Object.assign(node, { pos_x:values[0], pos_y:values[1], is_pinned:values[2] });
+            return { rowCount:1 };
+          }
+          if (query.includes("UPDATE master.topology_views")) {
+            topologyView.viewport = { x:values[0], y:values[1], zoom:values[2] };
+            return { rowCount:1 };
+          }
+          if (query.includes("AS node_id")) {
+            return { rows:topologyView.nodes.map(node => ({
+              node_id:node.id, pos_x:node.pos_x, pos_y:node.pos_y, is_pinned:node.is_pinned
+            })) };
+          }
+          throw new Error(`Unexpected test transaction query: ${query}`);
+        },
+        release() {}
+      };
     }
   };
   server = createServer(pool);
@@ -87,21 +161,10 @@ test("rejects invalid application state and exposes the registered app version",
 });
 
 test("validates and persists topology layout and auto-layout updates", async () => {
-  storedState.topology = {
-    selectedSlug:"prod-core",
-    views:{
-      "prod-core":{
-        slug:"prod-core",name:"Production core",environment:"prod",
-        viewport:{x:0,y:0,zoom:1},
-        nodes:[{id:"node-db",node_type:"db",pos_x:20,pos_y:30,is_pinned:true,targetDatabaseId:7}],
-        edges:[]
-      }
-    }
-  };
   const update = {
     view_slug:"prod-core",
     viewport:{x:10,y:20,zoom:1.25},
-    nodes:[{node_id:"node-db",pos_x:140,pos_y:90,is_pinned:true}]
+    nodes:[{node_id:testNodeId,pos_x:140,pos_y:90,is_pinned:true}]
   };
   assert.equal(isTopologyLayoutUpdate(update), true);
   assert.equal(isTopologyLayoutUpdate({ ...update, nodes:[] }), false);
@@ -110,6 +173,8 @@ test("validates and persists topology layout and auto-layout updates", async () 
   const initial = await fetch(`${baseUrl}/api/v1/topology/views/prod-core`);
   assert.equal(initial.status, 200);
   assert.equal((await initial.json()).view.slug, "prod-core");
+  const views = await fetch(`${baseUrl}/api/v1/topology/views`);
+  assert.equal((await views.json()).views[0].slug, "prod-core");
 
   const save = await fetch(`${baseUrl}/api/v1/topology/nodes/positions`, {
     method:"PATCH",
@@ -125,7 +190,7 @@ test("validates and persists topology layout and auto-layout updates", async () 
   assert.equal(autoLayout.status, 200);
   assert.equal((await autoLayout.json()).view.nodes[0].pos_x, 1140);
 
-  const issues = await fetch(`${baseUrl}/api/v1/topology/nodes/node-db/issues`);
+  const issues = await fetch(`${baseUrl}/api/v1/topology/nodes/${testNodeId}/issues`);
   assert.equal(issues.status, 200);
   assert.deepEqual((await issues.json()).issues, []);
 });

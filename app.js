@@ -52,73 +52,15 @@ let appSettings = {
   collector: { pollInterval:"60 seconds", connectionTimeout:5000, queryTimeout:8000, rawMetricRetention:90, historicalRollup:"1m → 5m → 1h → 1d" },
   notifications: { email:true, slack:true, telegram:false, webhook:false, webhookUrl:"", retryPolicy:"Exponential backoff · 5 attempts" }
 };
-function createSeedTopologyState() {
-  const node = (id, key, label, nodeType, x, y, options = {}) => ({
-    id, node_key:key, label, node_type:nodeType, engine:options.engine || null,
-    icon_name:nodeType, pos_x:x, pos_y:y, is_pinned:true,
-    health_status:options.health || "online", open_issues_cnt:options.issues || 0,
-    targetDatabaseId:options.databaseId || null,
-    metadata_json:{
-      latencyMs:options.latency || 0,
-      throughput:options.throughput || 0,
-      throughputUnit:options.unit || "req/s",
-      rxBps:options.rx || 0,
-      txBps:options.tx || 0,
-      errorRatePct:options.errors || 0,
-      cpuPct:options.cpu || 0,
-      memPct:options.memory || 0
-    }
-  });
-  const nodes = [
-    node("11111111-1111-4111-a111-111111111111","web-client","Web & POS","client",35,300,{latency:8,throughput:8400,unit:"req/s",rx:286000,tx:640000}),
-    node("22222222-2222-4222-a222-222222222222","api-gateway","API Gateway","gateway",255,300,{latency:12,throughput:8400,unit:"req/s",rx:640000,tx:712000}),
-    node("33333333-3333-4333-a333-333333333333","connection-proxy","Connection Proxy","proxy",475,300,{latency:3,throughput:3200,unit:"req/s",rx:712000,tx:895000}),
-    node("44444444-4444-4444-a444-444444444444","payments-service","Payments Service","app",695,145,{latency:21,throughput:2180,unit:"req/s",rx:348000,tx:427000,cpu:38,memory:61}),
-    node("55555555-5555-4555-a555-555555555555","customer-service","Customer Service","app",695,405,{latency:34,throughput:1020,unit:"req/s",rx:173000,tx:314000,cpu:57,memory:72}),
-    node("66666666-6666-4666-a666-666666666666","payments-api","Payments API","api",915,145,{latency:18,throughput:2180,unit:"req/s",rx:427000,tx:519000,errors:0.1}),
-    node("77777777-7777-4777-a777-777777777777","customer-api","Customer API","api",915,405,{latency:31,throughput:1020,unit:"req/s",rx:314000,tx:286000,errors:0.4}),
-    node("88888888-8888-4888-a888-888888888888","billing-oracle","Billing Oracle","db",1135,60,{engine:"ORACLE",databaseId:3,latency:18,throughput:640,unit:"TPS",rx:519000,tx:445000,cpu:38,memory:62}),
-    node("99999999-9999-4999-a999-999999999999","core-banking","Core Banking","db",1135,265,{engine:"POSTGRES",databaseId:1,latency:11,throughput:1250,unit:"TPS",rx:286000,tx:362000,cpu:42,memory:58}),
-    node("aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa","sessions-cache","Sessions Cache","db",1135,470,{engine:"REDIS",databaseId:2,latency:2,throughput:18400,unit:"QPS",rx:173000,tx:286000,cpu:29,memory:47}),
-    node("bbbbbbbb-bbbb-4bbb-abbb-bbbbbbbbbbbb","inventory-db","Inventory DB","db",1135,675,{engine:"MYSQL",databaseId:7,health:"offline",issues:1,latency:0,throughput:0,unit:"TPS",errors:100})
-  ];
-  const edge = (id, source, target, options = {}) => ({
-    id, source_node_id:source, target_node_id:target,
-    protocol:options.protocol || "http", direction:"bidirectional",
-    status:options.status || "online", latency_ms:options.latency || 0,
-    rps_or_tps:options.throughput || 0, rx_bps:options.rx || 0,
-    tx_bps:options.tx || 0, error_rate_pct:options.errors || 0,
-    pulse_enabled:options.status !== "offline"
-  });
-  const nodesByKey = Object.fromEntries(nodes.map(item => [item.node_key,item.id]));
-  const edges = [
-    edge("edge-client-gateway",nodesByKey["web-client"],nodesByKey["api-gateway"],{latency:8,throughput:8400,rx:286000,tx:640000}),
-    edge("edge-gateway-proxy",nodesByKey["api-gateway"],nodesByKey["connection-proxy"],{latency:3,throughput:8400,rx:640000,tx:712000}),
-    edge("edge-proxy-payments",nodesByKey["connection-proxy"],nodesByKey["payments-service"],{latency:6,throughput:2180,rx:348000,tx:427000}),
-    edge("edge-proxy-customer",nodesByKey["connection-proxy"],nodesByKey["customer-service"],{latency:9,throughput:1020,rx:173000,tx:314000}),
-    edge("edge-payments-api",nodesByKey["payments-service"],nodesByKey["payments-api"],{latency:18,throughput:2180,rx:427000,tx:519000}),
-    edge("edge-customer-api",nodesByKey["customer-service"],nodesByKey["customer-api"],{latency:31,throughput:1020,rx:314000,tx:286000}),
-    edge("edge-api-oracle",nodesByKey["payments-api"],nodesByKey["billing-oracle"],{protocol:"sql",latency:18,throughput:640,rx:519000,tx:445000}),
-    edge("edge-api-postgres",nodesByKey["customer-api"],nodesByKey["core-banking"],{protocol:"sql",latency:11,throughput:1250,rx:286000,tx:362000}),
-    edge("edge-customer-redis",nodesByKey["customer-service"],nodesByKey["sessions-cache"],{protocol:"tcp",latency:2,throughput:18400,rx:173000,tx:286000}),
-    edge("edge-api-inventory",nodesByKey["customer-api"],nodesByKey["inventory-db"],{protocol:"sql",status:"offline",errors:100})
-  ];
-  return {
-    selectedSlug:"prod-core",
-    views:{
-      "prod-core":{
-        slug:"prod-core",name:"Production core",environment:"prod",
-        viewport:{x:0,y:0,zoom:1},nodes,edges
-      }
-    }
-  };
-}
-let topologyState = createSeedTopologyState();
+let topologyState = { selectedSlug:"prod-core", views:{} };
+let topologyViewOptions = [];
 let topologySaveTimer = null;
 let topologySaveStatus = "saved";
 let topologyActiveTab = "issues";
 let topologySelectedNodeId = null;
 let suppressTopologyClick = false;
+let topologyEventSource = null;
+let topologyEventSlug = null;
 let currentNavView = "dashboard";
 let detailReturnView = "dashboard";
 let selectedMetricRange = "1h";
@@ -128,8 +70,6 @@ let stateSaveQueue = Promise.resolve();
 const loginPage = document.getElementById("loginPage");
 const app = document.getElementById("app");
 const sessionKey = "ferrodb_pulse_session";
-const demoStateKey = "ferrodb_pulse_demo_state";
-let applicationStateBackendAvailable = false;
 function currentSessionRole() {
   const session = JSON.parse(localStorage.getItem(sessionKey) || "{}");
   return users.find(user => user.username === session.username || user.email === session.username)?.role || session.role || "VIEWER";
@@ -176,16 +116,12 @@ function restoreSession() {
 }
 
 function applicationStateSnapshot() {
-  return { databases, users, alerts, alertRules, maintenanceWindows, auditLogs, settings:appSettings, topology:topologyState };
+  return { databases, users, alerts, alertRules, maintenanceWindows, auditLogs, settings:appSettings };
 }
 
 function saveApplicationState() {
   if (!applicationStateLoaded) return Promise.resolve();
   const snapshot = JSON.stringify(applicationStateSnapshot());
-  if (!applicationStateBackendAvailable) {
-    localStorage.setItem(demoStateKey, snapshot);
-    return Promise.resolve();
-  }
   stateSaveQueue = stateSaveQueue.catch(() => {}).then(async () => {
     const response = await fetch("/api/v1/state", {
       method:"PUT",
@@ -203,39 +139,15 @@ function saveApplicationState() {
 }
 
 async function initializeApplicationState() {
-  let savedState;
-  let version;
-  try {
-    const [stateResponse, versionResponse] = await Promise.all([
-      fetch("/api/v1/state"),
-      fetch("/api/v1/version")
-    ]);
-    if (!stateResponse.ok || !versionResponse.ok) {
-      throw new Error(`Application data API returned HTTP ${!stateResponse.ok ? stateResponse.status : versionResponse.status}`);
-    }
-    savedState = await stateResponse.json();
-    version = await versionResponse.json();
-    applicationStateBackendAvailable = true;
-  } catch (error) {
-    console.error("Could not load server-side application data; using browser demo storage:", error);
-    const localState = localStorage.getItem(demoStateKey);
-    if (localState) {
-      savedState = JSON.parse(localState);
-      if (!savedState ||
-          !Array.isArray(savedState.databases) ||
-          !Array.isArray(savedState.users) ||
-          !Array.isArray(savedState.alerts) ||
-          !Array.isArray(savedState.alertRules) ||
-          !Array.isArray(savedState.maintenanceWindows) ||
-          !Array.isArray(savedState.auditLogs) ||
-          !savedState.settings ||
-          typeof savedState.settings !== "object") {
-        throw new Error("Stored browser demo data is invalid");
-      }
-    }
-    version = { version:"Browser demo" };
-    toast("Server storage unavailable; changes will be saved in this browser.");
+  const [stateResponse, versionResponse] = await Promise.all([
+    fetch("/api/v1/state"),
+    fetch("/api/v1/version")
+  ]);
+  if (!stateResponse.ok || !versionResponse.ok) {
+    throw new Error(`Application data API returned HTTP ${!stateResponse.ok ? stateResponse.status : versionResponse.status}`);
   }
+  const savedState = await stateResponse.json();
+  const version = await versionResponse.json();
   if (savedState) {
     databases = savedState.databases;
     users = savedState.users;
@@ -249,13 +161,19 @@ async function initializeApplicationState() {
       collector: { ...appSettings.collector, ...savedState.settings.collector },
       notifications: { ...appSettings.notifications, ...savedState.settings.notifications }
     };
-    topologyState = savedState.topology || createSeedTopologyState();
-  } else {
-    topologyState = createSeedTopologyState();
   }
 
   applicationStateLoaded = true;
-  if (!savedState || !savedState.topology) await saveApplicationState();
+  if (!savedState) await saveApplicationState();
+  const viewsResponse = await fetch("/api/v1/topology/views");
+  if (!viewsResponse.ok) throw new Error(`Topology views API returned HTTP ${viewsResponse.status}`);
+  topologyViewOptions = (await viewsResponse.json()).views;
+  const requestedSlug = window.location.pathname.match(/^\/topology\/([a-z0-9-]+)$/)?.[1];
+  const topologySlug = requestedSlug || topologyViewOptions[0]?.slug;
+  if (!topologySlug || !topologyViewOptions.some(view => view.slug === topologySlug)) {
+    throw new Error(`Topology view '${topologySlug || ""}' is not configured`);
+  }
+  await loadTopologyView(topologySlug);
   document.getElementById("appVersion").textContent = version.version;
   renderDatabaseTable();
   updateAlertBadge();
@@ -272,7 +190,6 @@ async function initializeApplicationState() {
   }
   const topologyRoute = window.location.pathname.match(/^\/topology\/([a-z0-9-]+)$/);
   if (topologyRoute && !app.classList.contains("hidden")) {
-    topologyState.selectedSlug = topologyRoute[1];
     currentNavView = "topology";
     document.getElementById("dashboardView").classList.add("hidden");
     document.getElementById("databaseView").classList.add("hidden");
@@ -282,6 +199,14 @@ async function initializeApplicationState() {
     document.querySelectorAll(".nav-item[data-view]").forEach(item => item.classList.toggle("active", item.dataset.view === "topology"));
     renderTopologyPage();
   }
+}
+
+async function loadTopologyView(slug) {
+  const response = await fetch(`/api/v1/topology/views/${encodeURIComponent(slug)}`);
+  if (!response.ok) throw new Error(`Topology API returned HTTP ${response.status}`);
+  const result = await response.json();
+  topologyState.views[slug] = result.view;
+  topologyState.selectedSlug = slug;
 }
 
 const applicationStateReady = initializeApplicationState();
@@ -361,7 +286,7 @@ function renderTopologyPage() {
     <div class="page-heading topology-heading">
       <div><h1>Topology monitoring</h1><p>${escapeTopologyText(graph.name)} · ${escapeTopologyText(graph.environment)} environment · demo metrics</p></div>
       <div class="topology-toolbar">
-        <label class="topology-view-picker"><span>View</span><select id="topologyViewSelect"><option value="${escapeTopologyText(graph.slug)}">${escapeTopologyText(graph.name)}</option></select></label>
+        <label class="topology-view-picker"><span>View</span><select id="topologyViewSelect">${topologyViewOptions.map(option => `<option value="${escapeTopologyText(option.slug)}" ${option.slug === graph.slug ? "selected" : ""}>${escapeTopologyText(option.name)}</option>`).join("")}</select></label>
         <button class="secondary-button" id="topologyZoomOut" aria-label="Zoom out">−</button>
         <span class="topology-zoom">${Math.round(graph.viewport.zoom * 100)}%</span>
         <button class="secondary-button" id="topologyZoomIn" aria-label="Zoom in">+</button>
@@ -411,6 +336,18 @@ function renderTopologyPage() {
     </div>`;
 
   attachTopologyCanvasInteractions(graph);
+  connectTopologyEvents(graph.slug);
+  view.querySelector("#topologyViewSelect").addEventListener("change", async event => {
+    try {
+      topologySelectedNodeId = null;
+      await loadTopologyView(event.currentTarget.value);
+      history.pushState({ view:"topology" }, "", `/topology/${topologyState.selectedSlug}`);
+      renderTopologyPage();
+    } catch (error) {
+      console.error("Could not load topology view:", error);
+      toast("Could not load the selected topology view.");
+    }
+  });
   view.querySelector("#topologyZoomOut").addEventListener("click", () => changeTopologyZoom(graph, 1 / 1.2));
   view.querySelector("#topologyZoomIn").addEventListener("click", () => changeTopologyZoom(graph, 1.2));
   view.querySelector("#topologyFit").addEventListener("click", () => {
@@ -421,6 +358,26 @@ function renderTopologyPage() {
   view.querySelector("#topologyAutoLayout").addEventListener("click", autoLayoutTopologyView);
   view.querySelector("#topologyRetry").addEventListener("click", () => persistTopologyLayout());
   if (topologySelectedNodeId) renderTopologyDrawer(graph, topologySelectedNodeId);
+}
+
+function connectTopologyEvents(slug) {
+  if (topologyEventSource && topologyEventSlug === slug) return;
+  topologyEventSource?.close();
+  const source = new EventSource(`/api/v1/topology/views/${encodeURIComponent(slug)}/events`);
+  source.addEventListener("topology", event => {
+    try {
+      const update = JSON.parse(event.data);
+      if (!update.view || update.view.slug !== slug) return;
+      topologyState.views[slug] = update.view;
+      if (topologyState.selectedSlug === slug && !document.getElementById("topologyView").classList.contains("hidden")) {
+        renderTopologyPage();
+      }
+    } catch (error) {
+      console.error("Could not apply topology update:", error);
+    }
+  });
+  topologyEventSource = source;
+  topologyEventSlug = slug;
 }
 
 function topologySvgPoint(event, svg) {
@@ -757,6 +714,11 @@ document.querySelectorAll(".nav-item[data-view]").forEach(item => item.addEventL
     return;
   }
   currentNavView = view;
+  if (view !== "topology" && topologyEventSource) {
+    topologyEventSource.close();
+    topologyEventSource = null;
+    topologyEventSlug = null;
+  }
   const title = view === "dashboard" ? "Overview" : view.charAt(0).toUpperCase() + view.slice(1);
   document.getElementById("pageTitle").textContent = title;
   document.querySelector(".sidebar").classList.remove("open");
@@ -807,6 +769,9 @@ profileDropdown.querySelectorAll("[data-profile-action]").forEach(button => butt
 }));
 document.getElementById("logoutButton").addEventListener("click", () => {
   localStorage.removeItem(sessionKey);
+  topologyEventSource?.close();
+  topologyEventSource = null;
+  topologyEventSlug = null;
   app.classList.add("hidden");
   loginPage.classList.remove("hidden");
 });

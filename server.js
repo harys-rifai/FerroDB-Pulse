@@ -142,10 +142,30 @@ async function readTopologyView(pool, slug) {
     viewport:{ x:row.viewport_x, y:row.viewport_y, zoom:row.viewport_zoom },
     nodes:nodeResult.rows.map(node => ({
       ...node,
+      metadata_json:{
+        latencyMs:0,
+        throughput:0,
+        throughputUnit:"req/s",
+        rxBps:0,
+        txBps:0,
+        errorRatePct:0,
+        cpuPct:0,
+        memPct:0,
+        ...node.metadata_json
+      },
       targetDatabaseId:node.metadata_json?.targetDatabaseId ?? null
     })),
     edges:edgeResult.rows
   };
+}
+
+async function listTopologyViews(pool) {
+  const result = await pool.query(
+    `SELECT slug, name, environment
+     FROM master.topology_views
+     ORDER BY name, slug`
+  );
+  return result.rows;
 }
 
 async function getTopologyView(pool, redis, slug) {
@@ -475,11 +495,68 @@ async function initializeDatabase(pool) {
 }
 
 function createServer(pool, redis = null) {
-  return http.createServer(async (req, res) => {
+  const topologyClients = new Map();
+  let subscriber = null;
+  const broadcast = (slug, payload) => {
+    const clients = topologyClients.get(slug);
+    if (!clients) return;
+    const message = `event: topology\ndata: ${JSON.stringify(payload)}\n\n`;
+    for (const client of clients) {
+      if (!client.destroyed) client.write(message);
+    }
+  };
+  if (redis) {
+    subscriber = redis.duplicate();
+    subscriber.on("error", error => console.warn("Topology Redis subscriber error:", error.message));
+    subscriber.connect()
+      .then(() => subscriber.pSubscribe("mon:v1:topo:updates:*", (message, channel) => {
+        const slug = channel.slice("mon:v1:topo:updates:".length);
+        try {
+          broadcast(slug, JSON.parse(message));
+        } catch (error) {
+          console.warn("Invalid topology Redis update message:", error.message);
+        }
+      }))
+      .catch(error => console.warn("Topology Redis pub/sub unavailable:", error.message));
+  }
+
+  const server = http.createServer(async (req, res) => {
     const requestUrl = new URL(req.url, "http://localhost");
     const requestPath = requestUrl.pathname;
 
     try {
+      const eventsMatch = requestPath.match(/^\/api\/v1\/topology\/views\/([a-z0-9-]+)\/events$/);
+      if (eventsMatch && req.method === "GET") {
+        const view = await readTopologyView(pool, eventsMatch[1]);
+        if (!view) {
+          sendJson(res, 404, { error:"Topology view not found" });
+          return;
+        }
+        res.writeHead(200, {
+          "Content-Type":"text/event-stream; charset=utf-8",
+          "Cache-Control":"no-cache, no-transform",
+          "Connection":"keep-alive"
+        });
+        res.write("retry: 10000\n\n");
+        const clients = topologyClients.get(eventsMatch[1]) || new Set();
+        clients.add(res);
+        topologyClients.set(eventsMatch[1], clients);
+        const heartbeat = setInterval(() => {
+          if (!res.destroyed) res.write(": keepalive\n\n");
+        }, 25000);
+        req.on("close", () => {
+          clearInterval(heartbeat);
+          clients.delete(res);
+          if (clients.size === 0) topologyClients.delete(eventsMatch[1]);
+        });
+        return;
+      }
+
+      if (requestPath === "/api/v1/topology/views" && req.method === "GET") {
+        sendJson(res, 200, { views:await listTopologyViews(pool) });
+        return;
+      }
+
       const topologyViewMatch = requestPath.match(/^\/api\/v1\/topology\/views\/([a-z0-9-]+)$/);
       if (topologyViewMatch && req.method === "GET") {
         const view = await getTopologyView(pool, redis, topologyViewMatch[1]);
@@ -503,6 +580,7 @@ function createServer(pool, redis = null) {
         }
         const view = await saveTopologyLayout(pool, update.view_slug, update);
         await invalidateTopologyCache(redis, update.view_slug, view);
+        broadcast(update.view_slug, { type:"layout_updated", view });
         sendJson(res, 200, { view });
         return;
       }
@@ -526,6 +604,7 @@ function createServer(pool, redis = null) {
         };
         const savedView = await saveTopologyLayout(pool, autoLayoutMatch[1], update, "auto_layout");
         await invalidateTopologyCache(redis, autoLayoutMatch[1], savedView);
+        broadcast(autoLayoutMatch[1], { type:"layout_updated", view:savedView });
         sendJson(res, 200, { view:savedView });
         return;
       }
@@ -600,6 +679,13 @@ function createServer(pool, redis = null) {
         sendJson(res, statusCode, {
           error:statusCode < 500 ? error.message : "Request could not be completed"
         });
+        server.on("close", () => {
+          for (const clients of topologyClients.values()) {
+            for (const client of clients) client.end();
+          }
+          if (subscriber?.isOpen) subscriber.quit().catch(error => console.warn("Could not close topology subscriber:", error.message));
+        });
+        return server;
       }
       return;
     }
@@ -681,6 +767,7 @@ module.exports = {
   initializeDatabase,
   isApplicationState,
   isTopologyLayoutUpdate,
+  listTopologyViews,
   readTopologyView,
   saveTopologyLayout
 };
