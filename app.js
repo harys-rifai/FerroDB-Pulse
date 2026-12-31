@@ -52,6 +52,73 @@ let appSettings = {
   collector: { pollInterval:"60 seconds", connectionTimeout:5000, queryTimeout:8000, rawMetricRetention:90, historicalRollup:"1m → 5m → 1h → 1d" },
   notifications: { email:true, slack:true, telegram:false, webhook:false, webhookUrl:"", retryPolicy:"Exponential backoff · 5 attempts" }
 };
+function createSeedTopologyState() {
+  const node = (id, key, label, nodeType, x, y, options = {}) => ({
+    id, node_key:key, label, node_type:nodeType, engine:options.engine || null,
+    icon_name:nodeType, pos_x:x, pos_y:y, is_pinned:true,
+    health_status:options.health || "online", open_issues_cnt:options.issues || 0,
+    targetDatabaseId:options.databaseId || null,
+    metadata_json:{
+      latencyMs:options.latency || 0,
+      throughput:options.throughput || 0,
+      throughputUnit:options.unit || "req/s",
+      rxBps:options.rx || 0,
+      txBps:options.tx || 0,
+      errorRatePct:options.errors || 0,
+      cpuPct:options.cpu || 0,
+      memPct:options.memory || 0
+    }
+  });
+  const nodes = [
+    node("11111111-1111-4111-a111-111111111111","web-client","Web & POS","client",35,300,{latency:8,throughput:8400,unit:"req/s",rx:286000,tx:640000}),
+    node("22222222-2222-4222-a222-222222222222","api-gateway","API Gateway","gateway",255,300,{latency:12,throughput:8400,unit:"req/s",rx:640000,tx:712000}),
+    node("33333333-3333-4333-a333-333333333333","connection-proxy","Connection Proxy","proxy",475,300,{latency:3,throughput:3200,unit:"req/s",rx:712000,tx:895000}),
+    node("44444444-4444-4444-a444-444444444444","payments-service","Payments Service","app",695,145,{latency:21,throughput:2180,unit:"req/s",rx:348000,tx:427000,cpu:38,memory:61}),
+    node("55555555-5555-4555-a555-555555555555","customer-service","Customer Service","app",695,405,{latency:34,throughput:1020,unit:"req/s",rx:173000,tx:314000,cpu:57,memory:72}),
+    node("66666666-6666-4666-a666-666666666666","payments-api","Payments API","api",915,145,{latency:18,throughput:2180,unit:"req/s",rx:427000,tx:519000,errors:0.1}),
+    node("77777777-7777-4777-a777-777777777777","customer-api","Customer API","api",915,405,{latency:31,throughput:1020,unit:"req/s",rx:314000,tx:286000,errors:0.4}),
+    node("88888888-8888-4888-a888-888888888888","billing-oracle","Billing Oracle","db",1135,60,{engine:"ORACLE",databaseId:3,latency:18,throughput:640,unit:"TPS",rx:519000,tx:445000,cpu:38,memory:62}),
+    node("99999999-9999-4999-a999-999999999999","core-banking","Core Banking","db",1135,265,{engine:"POSTGRES",databaseId:1,latency:11,throughput:1250,unit:"TPS",rx:286000,tx:362000,cpu:42,memory:58}),
+    node("aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa","sessions-cache","Sessions Cache","db",1135,470,{engine:"REDIS",databaseId:2,latency:2,throughput:18400,unit:"QPS",rx:173000,tx:286000,cpu:29,memory:47}),
+    node("bbbbbbbb-bbbb-4bbb-abbb-bbbbbbbbbbbb","inventory-db","Inventory DB","db",1135,675,{engine:"MYSQL",databaseId:7,health:"offline",issues:1,latency:0,throughput:0,unit:"TPS",errors:100})
+  ];
+  const edge = (id, source, target, options = {}) => ({
+    id, source_node_id:source, target_node_id:target,
+    protocol:options.protocol || "http", direction:"bidirectional",
+    status:options.status || "online", latency_ms:options.latency || 0,
+    rps_or_tps:options.throughput || 0, rx_bps:options.rx || 0,
+    tx_bps:options.tx || 0, error_rate_pct:options.errors || 0,
+    pulse_enabled:options.status !== "offline"
+  });
+  const nodesByKey = Object.fromEntries(nodes.map(item => [item.node_key,item.id]));
+  const edges = [
+    edge("edge-client-gateway",nodesByKey["web-client"],nodesByKey["api-gateway"],{latency:8,throughput:8400,rx:286000,tx:640000}),
+    edge("edge-gateway-proxy",nodesByKey["api-gateway"],nodesByKey["connection-proxy"],{latency:3,throughput:8400,rx:640000,tx:712000}),
+    edge("edge-proxy-payments",nodesByKey["connection-proxy"],nodesByKey["payments-service"],{latency:6,throughput:2180,rx:348000,tx:427000}),
+    edge("edge-proxy-customer",nodesByKey["connection-proxy"],nodesByKey["customer-service"],{latency:9,throughput:1020,rx:173000,tx:314000}),
+    edge("edge-payments-api",nodesByKey["payments-service"],nodesByKey["payments-api"],{latency:18,throughput:2180,rx:427000,tx:519000}),
+    edge("edge-customer-api",nodesByKey["customer-service"],nodesByKey["customer-api"],{latency:31,throughput:1020,rx:314000,tx:286000}),
+    edge("edge-api-oracle",nodesByKey["payments-api"],nodesByKey["billing-oracle"],{protocol:"sql",latency:18,throughput:640,rx:519000,tx:445000}),
+    edge("edge-api-postgres",nodesByKey["customer-api"],nodesByKey["core-banking"],{protocol:"sql",latency:11,throughput:1250,rx:286000,tx:362000}),
+    edge("edge-customer-redis",nodesByKey["customer-service"],nodesByKey["sessions-cache"],{protocol:"tcp",latency:2,throughput:18400,rx:173000,tx:286000}),
+    edge("edge-api-inventory",nodesByKey["customer-api"],nodesByKey["inventory-db"],{protocol:"sql",status:"offline",errors:100})
+  ];
+  return {
+    selectedSlug:"prod-core",
+    views:{
+      "prod-core":{
+        slug:"prod-core",name:"Production core",environment:"prod",
+        viewport:{x:0,y:0,zoom:1},nodes,edges
+      }
+    }
+  };
+}
+let topologyState = createSeedTopologyState();
+let topologySaveTimer = null;
+let topologySaveStatus = "saved";
+let topologyActiveTab = "issues";
+let topologySelectedNodeId = null;
+let suppressTopologyClick = false;
 let currentNavView = "dashboard";
 let detailReturnView = "dashboard";
 let selectedMetricRange = "1h";
@@ -89,6 +156,7 @@ function showAuthenticatedWorkspace(username) {
   currentNavView = "dashboard";
   document.getElementById("dashboardView").classList.remove("hidden");
   document.getElementById("databaseView").classList.add("hidden");
+  document.getElementById("topologyView").classList.add("hidden");
   document.getElementById("detailView").classList.add("hidden");
   document.getElementById("pageTitle").textContent = "Overview";
   document.querySelectorAll(".nav-item[data-view]").forEach(item => item.classList.toggle("active", item.dataset.view === "dashboard"));
@@ -108,7 +176,7 @@ function restoreSession() {
 }
 
 function applicationStateSnapshot() {
-  return { databases, users, alerts, alertRules, maintenanceWindows, auditLogs, settings:appSettings };
+  return { databases, users, alerts, alertRules, maintenanceWindows, auditLogs, settings:appSettings, topology:topologyState };
 }
 
 function saveApplicationState() {
@@ -181,10 +249,13 @@ async function initializeApplicationState() {
       collector: { ...appSettings.collector, ...savedState.settings.collector },
       notifications: { ...appSettings.notifications, ...savedState.settings.notifications }
     };
+    topologyState = savedState.topology || createSeedTopologyState();
+  } else {
+    topologyState = createSeedTopologyState();
   }
 
   applicationStateLoaded = true;
-  if (!savedState) await saveApplicationState();
+  if (!savedState || !savedState.topology) await saveApplicationState();
   document.getElementById("appVersion").textContent = version.version;
   renderDatabaseTable();
   updateAlertBadge();
@@ -198,6 +269,18 @@ async function initializeApplicationState() {
     else if (params.has("from") && params.has("to")) selectedMetricRange = "custom";
     const routeDb = databases.find(item => item.id === Number(detailRoute[1]));
     if (routeDb) renderDetailPage(routeDb, false);
+  }
+  const topologyRoute = window.location.pathname.match(/^\/topology\/([a-z0-9-]+)$/);
+  if (topologyRoute && !app.classList.contains("hidden")) {
+    topologyState.selectedSlug = topologyRoute[1];
+    currentNavView = "topology";
+    document.getElementById("dashboardView").classList.add("hidden");
+    document.getElementById("databaseView").classList.add("hidden");
+    document.getElementById("detailView").classList.add("hidden");
+    document.getElementById("topologyView").classList.remove("hidden");
+    document.getElementById("pageTitle").textContent = "Topology";
+    document.querySelectorAll(".nav-item[data-view]").forEach(item => item.classList.toggle("active", item.dataset.view === "topology"));
+    renderTopologyPage();
   }
 }
 
@@ -247,6 +330,378 @@ document.getElementById("loginForm").onsubmit = async (event) => {
     if (routeDb) renderDetailPage(routeDb, false);
   }, 650);
 };
+
+function escapeTopologyText(value) {
+  return String(value).replace(/[&<>"']/g, character => ({
+    "&":"&amp;", "<":"&lt;", ">":"&gt;", "\"":"&quot;", "'":"&#39;"
+  })[character]);
+}
+
+function selectedTopologyView() {
+  return topologyState.views[topologyState.selectedSlug] || Object.values(topologyState.views)[0] || null;
+}
+
+function formatTopologyRate(value) {
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)} MB/s`;
+  if (value >= 1_000) return `${(value / 1_000).toFixed(1)} KB/s`;
+  return `${value} B/s`;
+}
+
+function renderTopologyPage() {
+  const view = document.getElementById("topologyView");
+  const graph = selectedTopologyView();
+  if (!graph) {
+    view.innerHTML = `${pageHeader("Topology monitoring", "No topology view is configured", "", "")}<section class="database-panel"><p class="topology-empty">Create a topology view to map your services and database dependencies.</p></section>`;
+    return;
+  }
+  topologyState.selectedSlug = graph.slug;
+  const canSave = ["ADMIN","DBA"].includes(currentSessionRole());
+  const saveLabel = !canSave ? "Local preview only" : topologySaveStatus === "saving" ? "Saving…" : topologySaveStatus === "unsaved" ? "Unsaved" : "Saved";
+  view.innerHTML = `
+    <div class="page-heading topology-heading">
+      <div><h1>Topology monitoring</h1><p>${escapeTopologyText(graph.name)} · ${escapeTopologyText(graph.environment)} environment · demo metrics</p></div>
+      <div class="topology-toolbar">
+        <label class="topology-view-picker"><span>View</span><select id="topologyViewSelect"><option value="${escapeTopologyText(graph.slug)}">${escapeTopologyText(graph.name)}</option></select></label>
+        <button class="secondary-button" id="topologyZoomOut" aria-label="Zoom out">−</button>
+        <span class="topology-zoom">${Math.round(graph.viewport.zoom * 100)}%</span>
+        <button class="secondary-button" id="topologyZoomIn" aria-label="Zoom in">+</button>
+        <button class="secondary-button" id="topologyFit">Fit to screen</button>
+        <button class="primary-button management-control" id="topologyAutoLayout">Auto-layout</button>
+        <span class="topology-save-state ${topologySaveStatus}"><i></i><span>${saveLabel}</span><button class="topology-retry ${topologySaveStatus === "unsaved" && canSave ? "" : "hidden"}" id="topologyRetry">Retry</button></span>
+      </div>
+    </div>
+    <div class="topology-legend">
+      <span><i class="online"></i>Online</span><span><i class="degraded"></i>Degraded</span><span><i class="offline"></i>Offline</span>
+      <small>${graph.nodes.length} nodes · ${graph.edges.length} connections · Scroll to zoom, drag empty space to pan</small>
+    </div>
+    <div class="topology-layout ${topologySelectedNodeId ? "with-drawer" : ""}">
+      <section class="topology-canvas-panel">
+        <div class="topology-canvas-wrap">
+          <svg id="topologyCanvas" class="topology-canvas" viewBox="0 0 1380 820" role="img" aria-label="Interactive service topology">
+            <defs><pattern id="topologyGrid" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="#dfe8e3"/></pattern></defs>
+            <rect class="topology-grid-bg" width="1380" height="820" fill="url(#topologyGrid)"/>
+            <g id="topologyViewport" transform="translate(${graph.viewport.x} ${graph.viewport.y}) scale(${graph.viewport.zoom})">
+              <g class="topology-edge-layer">${graph.edges.map(edge => {
+                const source = graph.nodes.find(node => node.id === edge.source_node_id);
+                const target = graph.nodes.find(node => node.id === edge.target_node_id);
+                if (!source || !target) return "";
+                const sx = source.pos_x + 184, sy = source.pos_y + 43, tx = target.pos_x, ty = target.pos_y + 43;
+                const bend = Math.max(55, (tx - sx) * 0.48);
+                const path = `M ${sx} ${sy} C ${sx + bend} ${sy}, ${tx - bend} ${ty}, ${tx} ${ty}`;
+                return `<g class="topology-edge-group"><path id="path-${escapeTopologyText(edge.id)}" class="topology-edge ${escapeTopologyText(edge.status)}" data-edge-id="${escapeTopologyText(edge.id)}" d="${path}"/><path class="topology-edge-flow ${escapeTopologyText(edge.status)}" d="${path}"/>${edge.status !== "offline" ? `<circle class="topology-particle" r="3"><animateMotion dur="${edge.status === "degraded" ? "3.2" : "2.2"}s" repeatCount="indefinite"><mpath href="#path-${escapeTopologyText(edge.id)}"/></animateMotion></circle>` : ""}<text class="topology-edge-label" x="${(sx + tx) / 2}" y="${(sy + ty) / 2 - 9}">${escapeTopologyText(edge.latency_ms)} ms · ${escapeTopologyText(edge.rps_or_tps)}</text></g>`;
+              }).join("")}</g>
+              <g class="topology-node-layer">${graph.nodes.map(node => `<g class="topology-node ${escapeTopologyText(node.health_status)}" data-node-id="${escapeTopologyText(node.id)}" transform="translate(${node.pos_x} ${node.pos_y})" role="button" tabindex="0" aria-label="${escapeTopologyText(node.label)}, ${escapeTopologyText(node.node_type)}, ${escapeTopologyText(node.health_status)}">
+                <rect class="topology-node-card" width="184" height="86" rx="11"/>
+                <circle class="topology-node-icon" cx="25" cy="25" r="15"/>
+                <text class="topology-node-icon-text" x="25" y="29">${escapeTopologyText(({client:"CL",gateway:"GW",proxy:"LB",app:"APP",api:"API",db:node.engine?.slice(0,2) || "DB"})[node.node_type] || "•")}</text>
+                <text class="topology-node-label" x="48" y="23">${escapeTopologyText(node.label.length > 17 ? `${node.label.slice(0,16)}…` : node.label)}</text>
+                <text class="topology-node-type" x="48" y="41">${escapeTopologyText(node.engine || node.node_type.toUpperCase())}</text>
+                <circle class="topology-health-dot" cx="15" cy="68" r="4"/>
+                <text class="topology-node-status" x="25" y="72">${escapeTopologyText(node.health_status.toUpperCase())}</text>
+                <text class="topology-node-rate" x="176" y="72" text-anchor="end">${escapeTopologyText(node.metadata_json.throughput)} ${escapeTopologyText(node.metadata_json.throughputUnit)}</text>
+                ${node.open_issues_cnt ? `<circle class="topology-issue-badge" cx="168" cy="17" r="10"/><text class="topology-issue-count" x="168" y="21" text-anchor="middle">${node.open_issues_cnt}</text>` : ""}
+              </g>`).join("")}</g>
+            </g>
+          </svg>
+          <div id="topologyTooltip" class="topology-tooltip hidden"></div>
+          <div class="topology-canvas-hint">${canSave ? "Drag nodes to arrange · Changes save automatically" : "Drag is local preview only for viewer role"}</div>
+        </div>
+      </section>
+      <aside id="topologyDrawer" class="topology-drawer ${topologySelectedNodeId ? "" : "hidden"}"></aside>
+    </div>`;
+
+  attachTopologyCanvasInteractions(graph);
+  view.querySelector("#topologyZoomOut").addEventListener("click", () => changeTopologyZoom(graph, 1 / 1.2));
+  view.querySelector("#topologyZoomIn").addEventListener("click", () => changeTopologyZoom(graph, 1.2));
+  view.querySelector("#topologyFit").addEventListener("click", () => {
+    graph.viewport = { x:0, y:0, zoom:1 };
+    updateTopologyViewport(graph);
+    scheduleTopologySave(true);
+  });
+  view.querySelector("#topologyAutoLayout").addEventListener("click", autoLayoutTopologyView);
+  view.querySelector("#topologyRetry").addEventListener("click", () => persistTopologyLayout());
+  if (topologySelectedNodeId) renderTopologyDrawer(graph, topologySelectedNodeId);
+}
+
+function topologySvgPoint(event, svg) {
+  const point = svg.createSVGPoint();
+  point.x = event.clientX;
+  point.y = event.clientY;
+  return point.matrixTransform(svg.getScreenCTM().inverse());
+}
+
+function topologyWorldPoint(point, graph) {
+  return { x:(point.x - graph.viewport.x) / graph.viewport.zoom, y:(point.y - graph.viewport.y) / graph.viewport.zoom };
+}
+
+function topologyEdgePath(edge, graph) {
+  const source = graph.nodes.find(node => node.id === edge.source_node_id);
+  const target = graph.nodes.find(node => node.id === edge.target_node_id);
+  if (!source || !target) return "";
+  const sx = source.pos_x + 184, sy = source.pos_y + 43, tx = target.pos_x, ty = target.pos_y + 43;
+  const bend = Math.max(55, (tx - sx) * 0.48);
+  return `M ${sx} ${sy} C ${sx + bend} ${sy}, ${tx - bend} ${ty}, ${tx} ${ty}`;
+}
+
+function updateTopologyViewport(graph) {
+  const transform = document.getElementById("topologyViewport");
+  if (transform) transform.setAttribute("transform", `translate(${graph.viewport.x} ${graph.viewport.y}) scale(${graph.viewport.zoom})`);
+  const zoom = document.querySelector(".topology-zoom");
+  if (zoom) zoom.textContent = `${Math.round(graph.viewport.zoom * 100)}%`;
+}
+
+function updateTopologyGraph(graph) {
+  graph.nodes.forEach(node => {
+    const element = document.querySelector(`.topology-node[data-node-id="${node.id}"]`);
+    if (element) element.setAttribute("transform", `translate(${node.pos_x} ${node.pos_y})`);
+  });
+  graph.edges.forEach(edge => {
+    const path = topologyEdgePath(edge, graph);
+    document.getElementById(`path-${edge.id}`)?.setAttribute("d", path);
+    document.querySelector(`.topology-edge-flow[data-edge-id="${edge.id}"]`)?.setAttribute("d", path);
+    const label = document.getElementById(`path-${edge.id}`)?.closest(".topology-edge-group")?.querySelector(".topology-edge-label");
+    if (label) {
+      const source = graph.nodes.find(node => node.id === edge.source_node_id);
+      const target = graph.nodes.find(node => node.id === edge.target_node_id);
+      label.setAttribute("x", String((source.pos_x + 184 + target.pos_x) / 2));
+      label.setAttribute("y", String((source.pos_y + target.pos_y) / 2 + 34));
+    }
+  });
+}
+
+function attachTopologyCanvasInteractions(graph) {
+  const svg = document.getElementById("topologyCanvas");
+  const tooltip = document.getElementById("topologyTooltip");
+  let interaction = null;
+  svg.addEventListener("pointerdown", event => {
+    const point = topologySvgPoint(event, svg);
+    const nodeElement = event.target.closest(".topology-node");
+    if (nodeElement) {
+      const node = graph.nodes.find(item => item.id === nodeElement.dataset.nodeId);
+      if (!node) return;
+      const world = topologyWorldPoint(point, graph);
+      interaction = { mode:"node", nodeId:node.id, offsetX:world.x - node.pos_x, offsetY:world.y - node.pos_y, moved:false };
+      svg.setPointerCapture(event.pointerId);
+      event.preventDefault();
+      return;
+    }
+    interaction = { mode:"pan", point, viewportX:graph.viewport.x, viewportY:graph.viewport.y, moved:false };
+    svg.setPointerCapture(event.pointerId);
+  });
+  svg.addEventListener("pointermove", event => {
+    const point = topologySvgPoint(event, svg);
+    if (interaction?.mode === "node") {
+      const world = topologyWorldPoint(point, graph);
+      const node = graph.nodes.find(item => item.id === interaction.nodeId);
+      if (!node) return;
+      node.pos_x = Math.max(0, Math.min(1180, world.x - interaction.offsetX));
+      node.pos_y = Math.max(0, Math.min(720, world.y - interaction.offsetY));
+      interaction.moved = true;
+      updateTopologyGraph(graph);
+      if (["ADMIN","DBA"].includes(currentSessionRole())) scheduleTopologySave();
+      return;
+    }
+    if (interaction?.mode === "pan") {
+      graph.viewport.x = interaction.viewportX + point.x - interaction.point.x;
+      graph.viewport.y = interaction.viewportY + point.y - interaction.point.y;
+      interaction.moved = true;
+      updateTopologyViewport(graph);
+      if (["ADMIN","DBA"].includes(currentSessionRole())) scheduleTopologySave();
+      return;
+    }
+    const nodeElement = event.target.closest(".topology-node");
+    if (!nodeElement) return;
+    const node = graph.nodes.find(item => item.id === nodeElement.dataset.nodeId);
+    if (!node) return;
+    tooltip.innerHTML = `<strong>${escapeTopologyText(node.label)}</strong><span>${escapeTopologyText(node.node_type)} · ${escapeTopologyText(node.health_status)}</span><span>p95 ${escapeTopologyText(node.metadata_json.latencyMs)} ms · ${escapeTopologyText(node.metadata_json.throughput)} ${escapeTopologyText(node.metadata_json.throughputUnit)}</span><span>RX ${formatTopologyRate(node.metadata_json.rxBps)} · TX ${formatTopologyRate(node.metadata_json.txBps)}</span>`;
+    const wrapRect = svg.parentElement.getBoundingClientRect();
+    tooltip.style.left = `${event.clientX - wrapRect.left + 12}px`;
+    tooltip.style.top = `${event.clientY - wrapRect.top + 12}px`;
+    tooltip.classList.remove("hidden");
+  });
+  const stopInteraction = event => {
+    if (!interaction) return;
+    const moved = interaction.moved;
+    interaction = null;
+    suppressTopologyClick = moved;
+    if (moved && ["ADMIN","DBA"].includes(currentSessionRole())) scheduleTopologySave(true);
+    else if (moved) updateTopologySaveState("saved");
+    if (svg.hasPointerCapture(event.pointerId)) svg.releasePointerCapture(event.pointerId);
+  };
+  svg.addEventListener("pointerup", stopInteraction);
+  svg.addEventListener("pointercancel", stopInteraction);
+  svg.addEventListener("pointerleave", () => tooltip.classList.add("hidden"));
+  svg.addEventListener("click", event => {
+    if (suppressTopologyClick) {
+      suppressTopologyClick = false;
+      return;
+    }
+    const nodeElement = event.target.closest(".topology-node");
+    if (nodeElement) {
+      topologySelectedNodeId = nodeElement.dataset.nodeId;
+      renderTopologyDrawer(graph, topologySelectedNodeId);
+      document.querySelector(".topology-layout").classList.add("with-drawer");
+      document.getElementById("topologyDrawer").classList.remove("hidden");
+    }
+  });
+  svg.addEventListener("keydown", event => {
+    if ((event.key === "Enter" || event.key === " ") && event.target.matches(".topology-node")) {
+      event.preventDefault();
+      topologySelectedNodeId = event.target.dataset.nodeId;
+      renderTopologyDrawer(graph, topologySelectedNodeId);
+      document.querySelector(".topology-layout").classList.add("with-drawer");
+    }
+  });
+  svg.addEventListener("wheel", event => {
+    event.preventDefault();
+    const point = topologySvgPoint(event, svg);
+    const before = topologyWorldPoint(point, graph);
+    const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12;
+    graph.viewport.zoom = Math.max(0.25, Math.min(2.5, graph.viewport.zoom * factor));
+    graph.viewport.x = point.x - before.x * graph.viewport.zoom;
+    graph.viewport.y = point.y - before.y * graph.viewport.zoom;
+    updateTopologyViewport(graph);
+    if (["ADMIN","DBA"].includes(currentSessionRole())) scheduleTopologySave();
+  }, { passive:false });
+}
+
+function changeTopologyZoom(graph, factor) {
+  const nextZoom = Math.max(0.25, Math.min(2.5, graph.viewport.zoom * factor));
+  const center = { x:690, y:410 };
+  const world = topologyWorldPoint(center, graph);
+  graph.viewport.zoom = nextZoom;
+  graph.viewport.x = center.x - world.x * nextZoom;
+  graph.viewport.y = center.y - world.y * nextZoom;
+  updateTopologyViewport(graph);
+  scheduleTopologySave(true);
+}
+
+function updateTopologySaveState(status) {
+  topologySaveStatus = status;
+  const label = document.querySelector(".topology-save-state");
+  if (!label) return;
+  label.className = `topology-save-state ${status}`;
+  label.querySelector("span").textContent = status === "saving" ? "Saving…" : status === "unsaved" ? "Unsaved" : "Saved";
+  label.querySelector("button").classList.toggle("hidden", status !== "unsaved" || !["ADMIN","DBA"].includes(currentSessionRole()));
+}
+
+function scheduleTopologySave(flush = false) {
+  if (!["ADMIN","DBA"].includes(currentSessionRole())) {
+    updateTopologySaveState("saved");
+    return;
+  }
+  updateTopologySaveState("saving");
+  clearTimeout(topologySaveTimer);
+  topologySaveTimer = setTimeout(() => persistTopologyLayout(), flush ? 0 : 300);
+}
+
+async function persistTopologyLayout() {
+  const graph = selectedTopologyView();
+  if (!graph) return;
+  try {
+    const response = await fetch("/api/v1/topology/nodes/positions", {
+      method:"PATCH",
+      headers:{ "Content-Type":"application/json" },
+      body:JSON.stringify({
+        view_slug:graph.slug,
+        viewport:graph.viewport,
+        nodes:graph.nodes.map(node => ({ node_id:node.id, pos_x:node.pos_x, pos_y:node.pos_y, is_pinned:node.is_pinned }))
+      })
+    });
+    if (!response.ok) throw new Error(`Layout save failed with HTTP ${response.status}`);
+    const result = await response.json();
+    topologyState.views[graph.slug] = result.view;
+    topologySaveStatus = "saved";
+    updateTopologySaveState("saved");
+  } catch (error) {
+    console.error("Could not save topology layout:", error);
+    updateTopologySaveState("unsaved");
+    toast("Topology layout was not saved. Retry when the server is available.");
+  }
+}
+
+async function autoLayoutTopologyView() {
+  const graph = selectedTopologyView();
+  if (!graph) return;
+  updateTopologySaveState("saving");
+  try {
+    const response = await fetch(`/api/v1/topology/views/${encodeURIComponent(graph.slug)}/auto-layout`, { method:"POST" });
+    if (!response.ok) throw new Error(`Auto-layout failed with HTTP ${response.status}`);
+    const result = await response.json();
+    topologyState.views[graph.slug] = result.view;
+    topologySaveStatus = "saved";
+    renderTopologyPage();
+    toast("Topology auto-layout saved");
+  } catch (error) {
+    console.error("Could not auto-layout topology:", error);
+    updateTopologySaveState("unsaved");
+    toast("Could not save auto-layout. Retry the layout after reconnecting.");
+  }
+}
+
+function renderTopologyDrawer(graph, nodeId) {
+  const drawer = document.getElementById("topologyDrawer");
+  const node = graph.nodes.find(item => item.id === nodeId);
+  if (!drawer || !node) return;
+  const tabs = ["issues","metrics","dependencies","actions"];
+  const incoming = graph.edges.filter(edge => edge.target_node_id === node.id);
+  const outgoing = graph.edges.filter(edge => edge.source_node_id === node.id);
+  const database = node.targetDatabaseId ? databases.find(item => item.id === node.targetDatabaseId) : null;
+  const nodeAlerts = alerts.filter(alert => alert.databaseId === node.targetDatabaseId && ["Firing","Acknowledged","Silenced"].includes(alert.state));
+  const tabContent = topologyActiveTab === "issues"
+    ? nodeAlerts.length ? nodeAlerts.map(alert => `<article class="topology-issue"><span class="severity ${alert.severity.toLowerCase()}">${escapeTopologyText(alert.severity)}</span><strong>${escapeTopologyText(alert.title)}</strong><small>${escapeTopologyText(alert.message)}</small><div>${escapeTopologyText(alert.state)} · ${escapeTopologyText(alert.time)}</div>${alert.state === "Firing" ? `<button class="table-action" data-topology-ack="${alert.id}">Acknowledge</button>` : ""}</article>`).join("") : `<p class="topology-empty">No active issues for this node.</p>`
+    : topologyActiveTab === "metrics"
+      ? `<div class="topology-drawer-metrics">${[
+          ["Status",node.health_status],["p95 latency",`${node.metadata_json.latencyMs} ms`],
+          [node.metadata_json.throughputUnit,node.metadata_json.throughput],
+          ["RX",formatTopologyRate(node.metadata_json.rxBps)],["TX",formatTopologyRate(node.metadata_json.txBps)],
+          ["Errors",`${node.metadata_json.errorRatePct}%`],["CPU",`${node.metadata_json.cpuPct}%`],["Memory",`${node.metadata_json.memPct}%`]
+        ].map(([label,value]) => `<div><small>${escapeTopologyText(label)}</small><strong>${escapeTopologyText(value)}</strong></div>`).join("")}</div>`
+      : topologyActiveTab === "dependencies"
+        ? `<div class="topology-dependency-list">${[
+            ...incoming.map(edge => ({direction:"Upstream",node:graph.nodes.find(item => item.id === edge.source_node_id),edge})),
+            ...outgoing.map(edge => ({direction:"Downstream",node:graph.nodes.find(item => item.id === edge.target_node_id),edge}))
+          ].filter(item => item.node).map(item => `<article><small>${item.direction} · ${escapeTopologyText(item.edge.protocol)}</small><strong>${escapeTopologyText(item.node.label)}</strong><span class="status ${item.edge.status === "offline" ? "down" : item.edge.status}">${escapeTopologyText(item.edge.status)}</span></article>`).join("") || `<p class="topology-empty">No dependencies are connected.</p>`}</div>`
+        : `<div class="topology-action-list"><button class="secondary-button" id="topologyForceProbe">Force probe</button><button class="secondary-button" id="topologySilence">Silence firing alerts for 1 hour</button>${database ? `<button class="primary-button" id="topologyHistorical">Open historical graph</button>` : ""}<p>Probe and notification actions are demo-only; no collector or dispatcher is configured.</p></div>`;
+
+  drawer.innerHTML = `<div class="topology-drawer-head"><div><span class="topology-drawer-type">${escapeTopologyText(node.node_type.toUpperCase())}${node.engine ? ` · ${escapeTopologyText(node.engine)}` : ""}</span><h2>${escapeTopologyText(node.label)}</h2><span class="status ${node.health_status === "offline" ? "down" : node.health_status}">${escapeTopologyText(node.health_status)}</span></div><button class="modal-close" id="topologyDrawerClose" aria-label="Close inspector">×</button></div>
+    <div class="topology-tabs">${tabs.map(tab => `<button class="${topologyActiveTab === tab ? "active" : ""}" data-topology-tab="${tab}">${tab[0].toUpperCase()}${tab.slice(1)}</button>`).join("")}</div>
+    <div class="topology-drawer-body">${tabContent}</div>`;
+  drawer.querySelector("#topologyDrawerClose").addEventListener("click", () => {
+    topologySelectedNodeId = null;
+    drawer.classList.add("hidden");
+    document.querySelector(".topology-layout").classList.remove("with-drawer");
+  });
+  drawer.querySelectorAll("[data-topology-tab]").forEach(button => button.addEventListener("click", () => {
+    topologyActiveTab = button.dataset.topologyTab;
+    renderTopologyDrawer(graph, nodeId);
+  }));
+  drawer.querySelectorAll("[data-topology-ack]").forEach(button => button.addEventListener("click", () => {
+    const alert = alerts.find(item => item.id === Number(button.dataset.topologyAck));
+    if (alert) {
+      alert.state = "Acknowledged";
+      recordAudit("ACKNOWLEDGE_ALERT", alert.database, alert.title, "warning");
+      updateAlertBadge();
+      saveApplicationState();
+      renderTopologyDrawer(graph, nodeId);
+    }
+  }));
+  drawer.querySelector("#topologyForceProbe")?.addEventListener("click", () => toast("Force probe is demo-only; no collector is configured"));
+  drawer.querySelector("#topologySilence")?.addEventListener("click", () => {
+    const firing = alerts.filter(alert => alert.databaseId === node.targetDatabaseId && alert.state === "Firing");
+    if (!firing.length) { toast("No firing alerts to silence"); return; }
+    const until = new Date(Date.now() + 3600000).toLocaleTimeString([], { hour:"2-digit", minute:"2-digit" });
+    firing.forEach(alert => { alert.state = "Silenced"; alert.silenceUntil = until; });
+    recordAudit("SILENCE_ALERT", node.label, "Topology inspector silenced firing alerts for one hour", "warning");
+    updateAlertBadge();
+    saveApplicationState();
+    renderTopologyDrawer(graph, nodeId);
+    toast("Firing alerts silenced for 1 hour");
+  });
+  drawer.querySelector("#topologyHistorical")?.addEventListener("click", () => {
+    if (database) renderDetailPage(database);
+  });
+}
 
 function renderDatabaseTable(list = databases) {
   const tbody = document.getElementById("databaseTable");
@@ -306,9 +761,15 @@ document.querySelectorAll(".nav-item[data-view]").forEach(item => item.addEventL
   const title = view === "dashboard" ? "Overview" : view.charAt(0).toUpperCase() + view.slice(1);
   document.getElementById("pageTitle").textContent = title;
   document.querySelector(".sidebar").classList.remove("open");
+  if (view === "topology") {
+    history.pushState({ view:"topology" }, "", `/topology/${topologyState.selectedSlug}`);
+  } else if (window.location.pathname.startsWith("/topology/")) {
+    history.pushState({ view }, "", "/");
+  }
 
   document.getElementById("dashboardView").classList.toggle("hidden", view !== "dashboard");
-  document.getElementById("databaseView").classList.toggle("hidden", view === "dashboard");
+  document.getElementById("databaseView").classList.toggle("hidden", view === "dashboard" || view === "topology");
+  document.getElementById("topologyView").classList.toggle("hidden", view !== "topology");
   document.getElementById("detailView").classList.add("hidden");
 
   if (view === "databases") renderDatabasesPage();
@@ -317,6 +778,7 @@ document.querySelectorAll(".nav-item[data-view]").forEach(item => item.addEventL
   if (view === "alerts") renderAlertsPage();
   if (view === "settings") renderSettingsPage();
   if (view === "dashboard") applyDashboardFilters();
+  if (view === "topology") renderTopologyPage();
 }));
 document.getElementById("mobileMenu").addEventListener("click", () => document.querySelector(".sidebar").classList.toggle("open"));
 document.querySelector(".topbar-actions .icon-button").addEventListener("click", () => {

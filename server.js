@@ -66,6 +66,75 @@ function isApplicationState(value) {
     !Array.isArray(value.settings);
 }
 
+function isTopologyLayoutUpdate(value) {
+  return value &&
+    typeof value === "object" &&
+    typeof value.view_slug === "string" &&
+    /^[a-z0-9][a-z0-9-]{0,63}$/.test(value.view_slug) &&
+    Array.isArray(value.nodes) &&
+    value.nodes.length > 0 &&
+    value.nodes.length <= 200 &&
+    value.nodes.every(node =>
+      node &&
+      typeof node.node_id === "string" &&
+      node.node_id.length <= 64 &&
+      Number.isFinite(node.pos_x) &&
+      Number.isFinite(node.pos_y) &&
+      typeof node.is_pinned === "boolean"
+    ) &&
+    value.nodes.every((node, index, nodes) =>
+      nodes.findIndex(candidate => candidate.node_id === node.node_id) === index
+    ) &&
+    (!value.viewport || (
+      Number.isFinite(value.viewport.x) &&
+      Number.isFinite(value.viewport.y) &&
+      Number.isFinite(value.viewport.zoom) &&
+      value.viewport.zoom >= 0.25 &&
+      value.viewport.zoom <= 2.5
+    ));
+}
+
+async function readTopologyView(pool, slug) {
+  const result = await pool.query("SELECT state FROM public.app_state WHERE id = 1");
+  return result.rows[0]?.state?.topology?.views?.[slug] || null;
+}
+
+async function writeTopologyView(pool, slug, view) {
+  const result = await pool.query(
+    `UPDATE public.app_state
+     SET state = jsonb_set(
+       state,
+       '{topology}',
+       jsonb_set(COALESCE(state->'topology', '{}'::jsonb), ARRAY['views', $1], $2::jsonb, true),
+       true
+     ),
+     updated_at = NOW()
+     WHERE id = 1
+     RETURNING id`,
+    [slug, JSON.stringify(view)]
+  );
+  return result.rowCount > 0;
+}
+
+function autoLayoutTopology(view) {
+  const layers = ["client", "gateway", "proxy", "app", "api", "db"];
+  const nodesByLayer = new Map(layers.map(layer => [layer, []]));
+  for (const node of view.nodes) {
+    const layer = nodesByLayer.get(node.node_type);
+    if (layer) layer.push(node);
+  }
+  layers.forEach((layer, layerIndex) => {
+    const nodes = nodesByLayer.get(layer);
+    nodes.forEach((node, index) => {
+      node.pos_x = 40 + layerIndex * 220;
+      node.pos_y = 60 + index * 130;
+      node.is_pinned = true;
+    });
+  });
+  view.viewport = { x:0, y:0, zoom:1 };
+  return view;
+}
+
 async function initializeDatabase(pool) {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS public.app_state (
@@ -93,6 +162,87 @@ function createServer(pool) {
     const requestPath = requestUrl.pathname;
 
     try {
+      const topologyViewMatch = requestPath.match(/^\/api\/v1\/topology\/views\/([a-z0-9-]+)$/);
+      if (topologyViewMatch && req.method === "GET") {
+        const view = await readTopologyView(pool, topologyViewMatch[1]);
+        if (!view) {
+          sendJson(res, 404, { error: "Topology view not found" });
+          return;
+        }
+        sendJson(res, 200, { view });
+        return;
+      }
+
+      if (requestPath === "/api/v1/topology/nodes/positions" && req.method === "PATCH") {
+        if (!req.headers["content-type"]?.includes("application/json")) {
+          sendJson(res, 415, { error: "Content-Type must be application/json" });
+          return;
+        }
+        const update = await readJsonBody(req);
+        if (!isTopologyLayoutUpdate(update)) {
+          sendJson(res, 400, { error: "Topology layout update is invalid" });
+          return;
+        }
+        const view = await readTopologyView(pool, update.view_slug);
+        if (!view) {
+          sendJson(res, 404, { error: "Topology view not found" });
+          return;
+        }
+        const nodesById = new Map(view.nodes.map(node => [node.id, node]));
+        if (update.nodes.some(node => !nodesById.has(node.node_id))) {
+          sendJson(res, 400, { error: "Topology layout contains an unknown node" });
+          return;
+        }
+        for (const position of update.nodes) {
+          const node = nodesById.get(position.node_id);
+          node.pos_x = position.pos_x;
+          node.pos_y = position.pos_y;
+          node.is_pinned = position.is_pinned;
+        }
+        if (update.viewport) view.viewport = update.viewport;
+        if (!await writeTopologyView(pool, update.view_slug, view)) {
+          sendJson(res, 404, { error: "Application state is not initialized" });
+          return;
+        }
+        sendJson(res, 200, { view });
+        return;
+      }
+
+      const autoLayoutMatch = requestPath.match(/^\/api\/v1\/topology\/views\/([a-z0-9-]+)\/auto-layout$/);
+      if (autoLayoutMatch && req.method === "POST") {
+        const view = await readTopologyView(pool, autoLayoutMatch[1]);
+        if (!view) {
+          sendJson(res, 404, { error: "Topology view not found" });
+          return;
+        }
+        autoLayoutTopology(view);
+        if (!await writeTopologyView(pool, autoLayoutMatch[1], view)) {
+          sendJson(res, 404, { error: "Application state is not initialized" });
+          return;
+        }
+        sendJson(res, 200, { view });
+        return;
+      }
+
+      const nodeIssuesMatch = requestPath.match(/^\/api\/v1\/topology\/nodes\/([a-z0-9-]+)\/issues$/);
+      if (nodeIssuesMatch && req.method === "GET") {
+        const result = await pool.query("SELECT state FROM public.app_state WHERE id = 1");
+        const state = result.rows[0]?.state;
+        const node = Object.values(state?.topology?.views || {})
+          .flatMap(view => view.nodes || [])
+          .find(item => item.id === nodeIssuesMatch[1]);
+        if (!node) {
+          sendJson(res, 404, { error: "Topology node not found" });
+          return;
+        }
+        const databaseId = node.targetDatabaseId;
+        sendJson(res, 200, {
+          issues: (state.alerts || []).filter(alert => alert.databaseId === databaseId),
+          node
+        });
+        return;
+      }
+
       if (requestPath === "/api/v1/state" && req.method === "GET") {
         const result = await pool.query("SELECT state FROM public.app_state WHERE id = 1");
         sendJson(res, 200, result.rows[0]?.state ?? null);
@@ -191,4 +341,10 @@ if (require.main === module) {
   });
 }
 
-module.exports = { createServer, initializeDatabase, isApplicationState };
+module.exports = {
+  autoLayoutTopology,
+  createServer,
+  initializeDatabase,
+  isApplicationState,
+  isTopologyLayoutUpdate
+};
