@@ -21,6 +21,22 @@ pub struct DatabaseInventory {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DatabaseWriteRequest {
+    pub name: String,
+    pub db_name: Option<String>,
+    pub host: String,
+    pub port: i32,
+    #[serde(rename = "type")]
+    pub db_type: String,
+    pub is_saas: Option<bool>,
+    pub is_active: Option<bool>,
+    pub config: Option<Value>,
+    pub username: Option<String>,
+    pub password: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UserProfile {
     pub id: i64,
     pub name: Option<String>,

@@ -8,7 +8,6 @@ use argon2::{
     password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
     Argon2,
 };
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use axum::{
     extract::{Path, Query, State},
     http::{header::AUTHORIZATION, HeaderMap, StatusCode},
@@ -16,10 +15,11 @@ use axum::{
     routing::{delete, get, post, put},
     Json, Router,
 };
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use chrono::{DateTime, Utc};
 use ferrodb_shared::{
-    sanitize_connection_config, DatabaseInventory, ErrorDetail, ErrorResponse, LoginRequest,
-    LoginResponse, MetricPoint, UserProfile, UserWriteRequest,
+    sanitize_connection_config, DatabaseInventory, DatabaseWriteRequest, ErrorDetail,
+    ErrorResponse, LoginRequest, LoginResponse, MetricPoint, UserProfile, UserWriteRequest,
 };
 use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation};
 use rand::{rngs::OsRng, RngCore};
@@ -112,22 +112,6 @@ struct MetricsQuery {
     range: Option<String>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct DatabaseWriteRequest {
-    name: String,
-    db_name: Option<String>,
-    host: String,
-    port: i32,
-    #[serde(rename = "type")]
-    db_type: String,
-    is_saas: Option<bool>,
-    is_active: Option<bool>,
-    config: Option<serde_json::Value>,
-    username: Option<String>,
-    password: Option<String>,
-}
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct MetricsResponse {
@@ -162,7 +146,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|_| "CREDENTIAL_ENCRYPTION_KEY is required")?;
     let credential_key = hex::decode(credential_key)?;
     if credential_key.len() != 32 {
-        return Err("CREDENTIAL_ENCRYPTION_KEY must be 32 bytes encoded as 64 hex characters".into());
+        return Err(
+            "CREDENTIAL_ENCRYPTION_KEY must be 32 bytes encoded as 64 hex characters".into(),
+        );
     }
     let port = env::var("APP_PORT")
         .or_else(|_| env::var("PORT"))
@@ -208,10 +194,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             put(update_database).delete(delete_database),
         )
         .route("/api/v1/users", get(users).post(create_user))
-        .route(
-            "/api/v1/users/{id}",
-            put(update_user).delete(delete_user),
-        )
+        .route("/api/v1/users/{id}", put(update_user).delete(delete_user))
         .route("/api/v1/metrics/postgres", get(postgres_metrics))
         .route("/styles.css", get(stylesheet))
         .fallback_service(
@@ -625,7 +608,10 @@ async fn update_database(
     .await
     .map_err(ApiFailure::internal)?;
     if result.rows_affected() == 0 {
-        return Err(ApiFailure::not_found("DATABASE_NOT_FOUND", "Database was not found."));
+        return Err(ApiFailure::not_found(
+            "DATABASE_NOT_FOUND",
+            "Database was not found.",
+        ));
     }
     store_database_credentials(&state, &mut transaction, id, &request).await?;
     transaction.commit().await.map_err(ApiFailure::internal)?;
@@ -647,13 +633,22 @@ async fn delete_database(
         .await
         .map_err(ApiFailure::internal)?;
     if result.rows_affected() == 0 {
-        return Err(ApiFailure::not_found("DATABASE_NOT_FOUND", "Database was not found."));
+        return Err(ApiFailure::not_found(
+            "DATABASE_NOT_FOUND",
+            "Database was not found.",
+        ));
     }
     invalidate_inventory_cache(&state).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
 fn validate_database_input(request: &DatabaseWriteRequest) -> Result<(), ApiFailure> {
+    if request.config.as_ref().is_some_and(|config| !config.is_object()) {
+        return Err(ApiFailure::bad_request(
+            "INVALID_DATABASE",
+            "Database configuration must be a JSON object.",
+        ));
+    }
     if request.name.trim().is_empty() || request.name.len() > 120 {
         return Err(ApiFailure::bad_request(
             "INVALID_DATABASE",
@@ -689,7 +684,10 @@ fn validate_database_input(request: &DatabaseWriteRequest) -> Result<(), ApiFail
             "Unsupported database engine.",
         ));
     }
-    if request.password.as_deref().is_some_and(|password| !password.is_empty())
+    if request
+        .password
+        .as_deref()
+        .is_some_and(|password| !password.is_empty())
         && request.username.as_deref().is_none_or(str::is_empty)
     {
         return Err(ApiFailure::bad_request(
@@ -706,11 +704,15 @@ async fn store_database_credentials(
     database_id: i64,
     request: &DatabaseWriteRequest,
 ) -> Result<(), ApiFailure> {
-    let Some(password) = request.password.as_deref().filter(|password| !password.is_empty()) else {
+    let Some(password) = request
+        .password
+        .as_deref()
+        .filter(|password| !password.is_empty())
+    else {
         return Ok(());
     };
-    let cipher = Aes256Gcm::new_from_slice(state.credential_key.as_slice())
-        .map_err(ApiFailure::internal)?;
+    let cipher =
+        Aes256Gcm::new_from_slice(state.credential_key.as_slice()).map_err(ApiFailure::internal)?;
     let mut nonce_bytes = [0u8; 12];
     OsRng.fill_bytes(&mut nonce_bytes);
     let encrypted = cipher
@@ -850,13 +852,17 @@ async fn users(
             ));
         }
         let mut transaction = state.pool.begin().await.map_err(ApiFailure::internal)?;
-        let role: Option<String> = sqlx::query_scalar("SELECT role FROM master.users WHERE id=$1 FOR UPDATE")
-            .bind(id)
-            .fetch_optional(&mut *transaction)
-            .await
-            .map_err(ApiFailure::internal)?;
+        let role: Option<String> =
+            sqlx::query_scalar("SELECT role FROM master.users WHERE id=$1 FOR UPDATE")
+                .bind(id)
+                .fetch_optional(&mut *transaction)
+                .await
+                .map_err(ApiFailure::internal)?;
         let Some(role) = role else {
-            return Err(ApiFailure::not_found("USER_NOT_FOUND", "User was not found."));
+            return Err(ApiFailure::not_found(
+                "USER_NOT_FOUND",
+                "User was not found.",
+            ));
         };
         if role.eq_ignore_ascii_case("ADMIN") {
             let active_admins: i64 = sqlx::query_scalar(
@@ -865,11 +871,12 @@ async fn users(
             .fetch_one(&mut *transaction)
             .await
             .map_err(ApiFailure::internal)?;
-            let is_active: bool = sqlx::query_scalar("SELECT is_active FROM master.users WHERE id=$1")
-                .bind(id)
-                .fetch_one(&mut *transaction)
-                .await
-                .map_err(ApiFailure::internal)?;
+            let is_active: bool =
+                sqlx::query_scalar("SELECT is_active FROM master.users WHERE id=$1")
+                    .bind(id)
+                    .fetch_one(&mut *transaction)
+                    .await
+                    .map_err(ApiFailure::internal)?;
             if is_active && active_admins <= 1 {
                 return Err(ApiFailure::bad_request(
                     "LAST_ADMIN",
@@ -886,7 +893,10 @@ async fn users(
         Ok(StatusCode::NO_CONTENT)
     }
 
-    fn validate_user_input(request: &UserWriteRequest, require_password: bool) -> Result<(), ApiFailure> {
+    fn validate_user_input(
+        request: &UserWriteRequest,
+        require_password: bool,
+    ) -> Result<(), ApiFailure> {
         let username = request.username.trim();
         if username.len() < 2
             || username.len() > 64
@@ -899,8 +909,12 @@ async fn users(
                 "Username must be 2–64 characters and contain only letters, numbers, dots, underscores, or hyphens.",
             ));
         }
-        if !["ADMIN", "DBA", "VIEWER"].contains(&request.role.trim().to_ascii_uppercase().as_str()) {
-            return Err(ApiFailure::bad_request("INVALID_USER", "Unsupported user role."));
+        if !["ADMIN", "DBA", "VIEWER"].contains(&request.role.trim().to_ascii_uppercase().as_str())
+        {
+            return Err(ApiFailure::bad_request(
+                "INVALID_USER",
+                "Unsupported user role.",
+            ));
         }
         if !["ACTIVE", "INACTIVE"].contains(&request.status.trim().to_ascii_uppercase().as_str()) {
             return Err(ApiFailure::bad_request(
@@ -1171,6 +1185,14 @@ impl ApiFailure {
         }
     }
 
+    fn not_found(code: &'static str, message: &str) -> Self {
+        Self {
+            status: StatusCode::NOT_FOUND,
+            code,
+            message: message.into(),
+        }
+    }
+
     fn internal(error: impl std::fmt::Display) -> Self {
         error!(%error, "Request failed");
         Self {
@@ -1212,6 +1234,7 @@ mod tests {
             status: Some("UP".into()),
             is_saas: Some(false),
             is_active: Some(true),
+            connection_config: None,
         };
         let item = database_inventory(row);
         assert_eq!(item.id, 8);

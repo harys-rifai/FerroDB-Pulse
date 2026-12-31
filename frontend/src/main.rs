@@ -2,7 +2,8 @@ use std::fmt::Write;
 
 use dioxus::prelude::*;
 use ferrodb_shared::{
-    DatabaseInventory, ErrorResponse, LoginRequest, LoginResponse, MetricPoint, UserProfile,
+    DatabaseInventory, DatabaseWriteRequest, ErrorResponse, LoginRequest, LoginResponse,
+    MetricPoint, UserProfile,
 };
 use gloo_net::http::{Request, Response};
 use gloo_timers::future::TimeoutFuture;
@@ -123,6 +124,38 @@ async fn post_json<B: serde::Serialize, T: DeserializeOwned>(
     response_json(response).await
 }
 
+async fn put_json<B: serde::Serialize, T: DeserializeOwned>(
+    path: &str,
+    token: &str,
+    body: &B,
+) -> Result<T, String> {
+    let response = Request::put(path)
+        .header("Authorization", &format!("Bearer {token}"))
+        .json(body)
+        .map_err(|error| error.to_string())?
+        .send()
+        .await
+        .map_err(|error| error.to_string())?;
+    response_json(response).await
+}
+
+async fn delete_request(path: &str, token: &str) -> Result<(), String> {
+    let response = Request::delete(path)
+        .header("Authorization", &format!("Bearer {token}"))
+        .send()
+        .await
+        .map_err(|error| error.to_string())?;
+    let status = response.status();
+    if !(200..300).contains(&status) {
+        let body = response.text().await.unwrap_or_default();
+        let message = serde_json::from_str::<ErrorResponse>(&body)
+            .map(|error| error.error.message)
+            .unwrap_or_else(|_| format!("Request failed with HTTP {status}"));
+        return Err(message);
+    }
+    Ok(())
+}
+
 #[component]
 fn App() -> Element {
     let mut token = use_signal(stored_token);
@@ -138,6 +171,17 @@ fn App() -> Element {
     let mut login_error = use_signal(String::new);
     let mut login_busy = use_signal(|| false);
     let mut profile_open = use_signal(|| false);
+    let mut database_form_open = use_signal(|| false);
+    let mut editing_database = use_signal(|| None::<DatabaseInventory>);
+    let mut database_form_error = use_signal(String::new);
+    let mut database_name_input = use_signal(String::new);
+    let mut database_name_in_db_input = use_signal(String::new);
+    let mut database_host_input = use_signal(String::new);
+    let mut database_port_input = use_signal(|| "5432".to_string());
+    let mut database_type_input = use_signal(|| "POSTGRESQL".to_string());
+    let mut database_username_input = use_signal(String::new);
+    let mut database_password_input = use_signal(String::new);
+    let mut database_config_input = use_signal(|| "{}".to_string());
 
     use_effect(move || {
         let Some(access_token) = token() else {
@@ -481,6 +525,21 @@ fn App() -> Element {
                                     p { "Monitoring data stored in PostgreSQL" }
                                 }
                                 div { class: "heading-actions",
+                                    if is_admin && current_page == Page::Databases {
+                                        button { class: "primary-button", onclick: move |_| {
+                                            editing_database.set(None);
+                                            database_name_input.set(String::new());
+                                            database_name_in_db_input.set(String::new());
+                                            database_host_input.set(String::new());
+                                            database_port_input.set("5432".to_string());
+                                            database_type_input.set("POSTGRESQL".to_string());
+                                            database_username_input.set(String::new());
+                                            database_password_input.set(String::new());
+                                            database_config_input.set("{}".to_string());
+                                            database_form_error.set(String::new());
+                                            database_form_open.set(true);
+                                        }, span { "+" } "Add database" }
+                                    }
                                     button { class: "secondary-button", onclick: move |_| {
                                         if let Some(access_token) = token() {
                                             spawn(async move {
@@ -550,10 +609,31 @@ fn App() -> Element {
                                     div { h1 { "{database.name.as_deref().unwrap_or(\"Database\")}" }
                                         p { "{database.host.as_deref().unwrap_or(\"—\")}:{database.port.unwrap_or_default()} · {database.db_type.as_deref().unwrap_or(\"UNKNOWN\")}" }
                                     }
-                                    button { class: "secondary-button", onclick: move |_| {
-                                        page.set(Page::Databases);
-                                        push_path("/databases");
-                                    }, "← Databases" }
+                                    div { class: "heading-actions",
+                                        if is_admin {
+                                            button { class: "secondary-button", onclick: move |_| {
+                                                if let Some(database) = selected_database() {
+                                                    editing_database.set(Some(database.clone()));
+                                                    database_name_input.set(database.name.unwrap_or_default());
+                                                    database_name_in_db_input.set(database.db_name.unwrap_or_default());
+                                                    database_host_input.set(database.host.unwrap_or_default());
+                                                    database_port_input.set(database.port.unwrap_or_default().to_string());
+                                                    database_type_input.set(database.db_type.unwrap_or_else(|| "POSTGRESQL".to_string()));
+                                                    database_username_input.set(String::new());
+                                                    database_password_input.set(String::new());
+                                                    database_config_input.set(database.config.as_ref()
+                                                        .and_then(|config| serde_json::to_string_pretty(config).ok())
+                                                        .unwrap_or_else(|| "{}".to_string()));
+                                                    database_form_error.set(String::new());
+                                                    database_form_open.set(true);
+                                                }
+                                            }, "Edit database" }
+                                        }
+                                        button { class: "secondary-button", onclick: move |_| {
+                                            page.set(Page::Databases);
+                                            push_path("/databases");
+                                        }, "← Databases" }
+                                    }
                                 }
                                 section { class: "detail-metrics",
                                     DetailStat { label: "Host CPU", value: metric_points.first().map(|point| format!("{:.1}%", point.host_cpu_pct)).unwrap_or_else(|| "—".into()) }
