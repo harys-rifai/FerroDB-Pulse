@@ -9,6 +9,10 @@
   },
   "dependencies": {
     "dotenv": "^16.4.7",
+    "mongodb": "^8.0.0",
+    "mssql": "^12.8.9",
+    "mysql2": "^3.27.0",
+    "oracledb": "^26.2.0",
     "pg": "^8.13.1",
     "redis": "^6.4.0"
   }

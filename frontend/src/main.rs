@@ -170,7 +170,6 @@ fn App() -> Element {
                                     page.set(Page::Detail);
                                 }
                             } else {
-                                databases.set(items.clone());
                                 page.set(initial_page_from_path());
                             }
                             databases.set(items);
@@ -348,6 +347,10 @@ fn App() -> Element {
         metric_points.iter().map(|point| point.transactions_per_sec),
         max_metric(&metric_points, |point| point.transactions_per_sec),
     );
+    let row_line = chart_points(
+        metric_points.iter().map(|point| point.rows_per_sec),
+        max_metric(&metric_points, |point| point.rows_per_sec),
+    );
 
     rsx! {
         document::Link { rel: "stylesheet", href: "/styles.css" }
@@ -492,9 +495,9 @@ fn App() -> Element {
                             }
                             section { class: "metrics-grid",
                                 MetricCard { label: "Monitored databases", value: databases().len().to_string(), detail: "From PostgreSQL inventory" }
-                                MetricCard { label: "Application", value: "Rust".into(), detail: "Axum API" }
-                                MetricCard { label: "Authentication", value: "Argon2id".into(), detail: "JWT bearer session" }
-                                MetricCard { label: "Cache", value: "Optional".into(), detail: "Redis cache can be enabled" }
+                                MetricCard { label: "Application", value: "Rust".to_string(), detail: "Axum API" }
+                                MetricCard { label: "Authentication", value: "Argon2id".to_string(), detail: "JWT bearer session" }
+                                MetricCard { label: "Cache", value: "Optional".to_string(), detail: "Redis cache can be enabled" }
                             }
                             section { class: "database-panel",
                                 div { class: "panel-toolbar", strong { "Database inventory" } }
@@ -578,8 +581,9 @@ fn App() -> Element {
                                         div { class: "detail-chart-content",
                                             svg { view_box: "0 0 500 160", role: "img", "aria-label": "Live PostgreSQL throughput chart",
                                                 polyline { points: "{transaction_line}", fill: "none", stroke: "#b47e3f", stroke_width: "3" }
+                                                polyline { points: "{row_line}", fill: "none", stroke: "#6486b7", stroke_width: "3" }
                                             }
-                                            div { class: "chart-legend", span { "Transactions/s" } span { "Rows/s available via API" } }
+                                            div { class: "chart-legend", span { "Transactions/s" } span { "Rows processed/s" } }
                                         }
                                     }
                                 }
