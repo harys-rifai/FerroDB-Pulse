@@ -1,6 +1,6 @@
 # FerroDB Pulse
 
-FerroDB Pulse is a multi-database monitoring system with a Node.js backend and a single-page frontend. Application data is stored in typed PostgreSQL tables under `master` (`users`, `monitored_databases`, `alerts`, `alert_rules`, `maintenance_windows`, `audit_logs`, and `app_settings`); only flexible per-engine configuration uses JSONB. `public.app_versions` stores release versions. The former `public.app_state` JSONB table is retained as a migration backup and is no longer used for normal state operations.
+FerroDB Pulse is a multi-database monitoring system with a Node.js backend and a single-page frontend. Application data is stored in typed PostgreSQL tables under `master` (`users`, `monitored_databases`, `alerts`, `alert_rules`, `maintenance_windows`, `audit_logs`, and `app_settings`). JSONB is limited to flexible configuration and extension fields. `public.app_versions` stores release versions. The former `public.app_state` JSONB table is retained as a migration backup and is no longer used for normal state operations.
 
 ## Project structure
 
@@ -13,7 +13,7 @@ ferrodb-pulse/
 ├── topology.md    # Topology documentation
 ├── oracle.md      # Oracle documentation
 ├── alert.md       # Alert documentation
-├── package.json   # Node deps (pg, dotenv)
+├── package.json   # Node deps (pg, redis, dotenv)
 ├── push.sh        # Git push helper
 ├── run.sh         # Run app with DB checks
 └── .env           # DATABASE_URL (create manually, not committed)
