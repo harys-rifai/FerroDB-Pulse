@@ -1,6 +1,6 @@
 # FerroDB Pulse
 
-FerroDB Pulse is a multi-database monitoring system with a Node.js backend and a single-page frontend. It stores application state in PostgreSQL (`app_state` table) and exposes REST APIs at `/api/v1/state` and `/api/v1/version`.
+FerroDB Pulse is a multi-database monitoring system with a Node.js backend and a single-page frontend. Application data is stored in PostgreSQL tables by collection (`app_databases`, `app_users`, `app_alerts`, `app_alert_rules`, `app_maintenance_windows`, `app_audit_logs`, and `app_settings`). `app_versions` stores release versions. The former `app_state` JSONB table is retained as a migration backup; the app no longer reads or writes it for normal state operations.
 
 ## Project structure
 
@@ -51,8 +51,8 @@ sh run.sh
 `run.sh` will:
 1. Check `.env` exists with `DATABASE_URL`
 2. Verify database connectivity
-3. Check if `public.app_state` table exists
-4. Check if stored state exists
+3. Check database connectivity and allow the server to create its tables
+4. Start the server and migrate existing `public.app_state` data on first startup
 5. Install dependencies
 6. Start the server at `http://localhost:8080`
 
@@ -82,7 +82,7 @@ sh push.sh
 | PUT | `/api/v1/state` | Save application state (JSON body) |
 | GET | `/api/v1/version` | Get registered app version |
 
-Frontend fetches `/api/v1/state` and `/api/v1/version` from the same origin.
+The frontend fetches `/api/v1/state` and `/api/v1/version` from the same origin. The state API keeps its existing JSON shape while PostgreSQL stores each collection in its own table.
 
 ## Monitoring support
 

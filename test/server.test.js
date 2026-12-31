@@ -3,18 +3,28 @@ const { after, before, test } = require("node:test");
 const { createServer, isApplicationState, isTopologyLayoutUpdate } = require("../server");
 
 const testState = {
-  databases: [],
-  users: [],
+  databases: [{ id:7, name:"inventory-db", type:"MYSQL" }],
+  users: [{ id:6, name:"Harys", username:"harys", email:"harys@example.test", password:"test-password", role:"ADMIN", status:"Active" }],
   alerts: [],
   alertRules: [],
   maintenanceWindows: [],
-  auditLogs: [],
-  settings: {}
+  auditLogs: [{ at:"2026-12-31 09:40:12", actor:"Harys", action:"LOGIN" }],
+  settings: { collector:{ pollInterval:"60 seconds" } }
 };
 
 let server;
 let baseUrl;
 let storedState = null;
+let applicationDataInitialized = false;
+const applicationData = {
+  databases:[],
+  users:[],
+  alerts:[],
+  alertRules:[],
+  maintenanceWindows:[],
+  auditLogs:[],
+  settings:{}
+};
 const metricSamples = [];
 const testNodeId = "11111111-1111-4111-a111-111111111111";
 const topologyView = {
@@ -43,8 +53,22 @@ const topologyView = {
 
 before(async () => {
   const runQuery = async (query, values = []) => {
+    if (query.includes("FROM public.app_data_state")) {
+      return { rows:applicationDataInitialized ? [{ id:1 }] : [] };
+    }
+    const collectionTable = query.match(/FROM public\.(app_databases|app_users|app_alerts|app_alert_rules|app_maintenance_windows)/)?.[1];
+    if (collectionTable) {
+      const collection = Object.keys(applicationData).find(key => `app_${key.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`)}` === collectionTable);
+      return { rows:applicationData[collection].map(record_json => ({ record_json })) };
+    }
+    if (query.includes("FROM public.app_audit_logs")) {
+      return { rows:applicationData.auditLogs.map(record_json => ({ record_json })) };
+    }
+    if (query.includes("FROM public.app_settings")) {
+      return { rows:Object.entries(applicationData.settings).map(([setting_key, setting_json]) => ({ setting_key, setting_json })) };
+    }
     if (query.includes("SELECT state")) {
-      return { rows: storedState ? [{ state:storedState }] : [] };
+      return { rows:storedState ? [{ state:storedState }] : [] };
     }
     if (query.includes("SELECT version")) {
       return { rows: [{ version:values[0] }] };
@@ -84,10 +108,6 @@ before(async () => {
     }
     if (query.includes("WITH windowed AS")) return { rows:metricSamples };
     if (query.includes("DELETE FROM resource.postgres_metric_samples")) return { rows:[] };
-    if (query.includes("INSERT INTO public.app_state")) {
-      storedState = JSON.parse(values[0]);
-      return { rows: [] };
-    }
     if (query.includes("FROM master.topology_views")) {
       if (query.includes("SELECT slug, name, environment")) {
         return { rows:[{ slug:topologyView.slug, name:topologyView.name, environment:topologyView.environment }] };
@@ -125,6 +145,30 @@ before(async () => {
         async query(query, values = []) {
           if (query === "BEGIN" || query === "COMMIT" || query === "ROLLBACK" ||
               query.includes("INSERT INTO resource.topology_layout_history")) {
+            return { rows:[], rowCount:1 };
+          }
+          if (query.includes("INSERT INTO public.app_data_state")) {
+            applicationDataInitialized = true;
+            return { rows:[], rowCount:1 };
+          }
+          const deleteTable = query.match(/DELETE FROM public\.(app_databases|app_users|app_alerts|app_alert_rules|app_maintenance_windows|app_audit_logs|app_settings)/)?.[1];
+          if (deleteTable) {
+            if (deleteTable === "app_audit_logs") applicationData.auditLogs = [];
+            else if (deleteTable === "app_settings") applicationData.settings = {};
+            else {
+              const collection = Object.keys(applicationData).find(key => `app_${key.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`)}` === deleteTable);
+              applicationData[collection] = [];
+            }
+            return { rows:[], rowCount:1 };
+          }
+          const insertTable = query.match(/INSERT INTO public\.(app_databases|app_users|app_alerts|app_alert_rules|app_maintenance_windows|app_audit_logs|app_settings)/)?.[1];
+          if (insertTable) {
+            if (insertTable === "app_audit_logs") applicationData.auditLogs.push(JSON.parse(values[0]));
+            else if (insertTable === "app_settings") applicationData.settings[values[0]] = JSON.parse(values[1]);
+            else {
+              const collection = Object.keys(applicationData).find(key => `app_${key.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`)}` === insertTable);
+              applicationData[collection].push(JSON.parse(values[1]));
+            }
             return { rows:[], rowCount:1 };
           }
           if (query.includes("SELECT id FROM master.topology_views")) return { rows:[{ id:topologyView.id }] };

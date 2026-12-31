@@ -67,15 +67,85 @@ function readJsonBody(req) {
 function isApplicationState(value) {
   return value &&
     typeof value === "object" &&
-    Array.isArray(value.databases) &&
-    Array.isArray(value.users) &&
-    Array.isArray(value.alerts) &&
-    Array.isArray(value.alertRules) &&
-    Array.isArray(value.maintenanceWindows) &&
+    ["databases", "users", "alerts", "alertRules", "maintenanceWindows"].every(collection =>
+      Array.isArray(value[collection]) &&
+      value[collection].every(record => record && Number.isSafeInteger(record.id) && record.id > 0) &&
+      new Set(value[collection].map(record => record.id)).size === value[collection].length
+    ) &&
     Array.isArray(value.auditLogs) &&
     value.settings &&
     typeof value.settings === "object" &&
     !Array.isArray(value.settings);
+}
+
+const applicationCollections = {
+  databases:"app_databases",
+  users:"app_users",
+  alerts:"app_alerts",
+  alertRules:"app_alert_rules",
+  maintenanceWindows:"app_maintenance_windows"
+};
+
+async function readApplicationState(pool) {
+  const collectionEntries = Object.entries(applicationCollections);
+  const collectionResults = await Promise.all(collectionEntries.map(([, table]) =>
+    pool.query(`SELECT record_json FROM public.${table} ORDER BY id`)
+  ));
+  const auditResult = await pool.query(
+    "SELECT record_json FROM public.app_audit_logs ORDER BY id"
+  );
+  const settingsResult = await pool.query(
+    "SELECT setting_key, setting_json FROM public.app_settings ORDER BY setting_key"
+  );
+  const initializedResult = await pool.query(
+    "SELECT id FROM public.app_data_state WHERE id = 1"
+  );
+  const hasData = collectionResults.some(result => result.rows.length > 0) ||
+    auditResult.rows.length > 0 || settingsResult.rows.length > 0 || initializedResult.rows.length > 0;
+  if (!hasData) return null;
+
+  const state = {};
+  collectionEntries.forEach(([key], index) => {
+    state[key] = collectionResults[index].rows.map(row => row.record_json);
+  });
+  state.auditLogs = auditResult.rows.map(row => row.record_json);
+  state.settings = Object.fromEntries(settingsResult.rows.map(row => [row.setting_key, row.setting_json]));
+  return state;
+}
+
+async function replaceApplicationState(client, state) {
+  for (const table of Object.values(applicationCollections)) {
+    await client.query(`DELETE FROM public.${table}`);
+  }
+  await client.query("DELETE FROM public.app_audit_logs");
+  await client.query("DELETE FROM public.app_settings");
+
+  for (const [collection, table] of Object.entries(applicationCollections)) {
+    for (const record of state[collection]) {
+      await client.query(
+        `INSERT INTO public.${table} (id, record_json) VALUES ($1, $2::jsonb)`,
+        [record.id, JSON.stringify(record)]
+      );
+    }
+  }
+  for (const record of state.auditLogs) {
+    await client.query(
+      "INSERT INTO public.app_audit_logs (record_json) VALUES ($1::jsonb)",
+      [JSON.stringify(record)]
+    );
+  }
+  for (const [key, value] of Object.entries(state.settings)) {
+    await client.query(
+      `INSERT INTO public.app_settings (setting_key, setting_json)
+       VALUES ($1, $2::jsonb)`,
+      [key, JSON.stringify(value)]
+    );
+  }
+  await client.query(
+    `INSERT INTO public.app_data_state (id, updated_at)
+     VALUES (1, NOW())
+     ON CONFLICT (id) DO UPDATE SET updated_at = NOW()`
+  );
 }
 
 function isTopologyLayoutUpdate(value) {
@@ -620,6 +690,74 @@ async function seedTopology(pool) {
   }
 }
 
+async function initializeApplicationDataTables(pool) {
+  for (const table of Object.values(applicationCollections)) {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS public.${table} (
+        id BIGINT PRIMARY KEY,
+        record_json JSONB NOT NULL
+      )
+    `);
+  }
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS public.app_audit_logs (
+      id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+      record_json JSONB NOT NULL
+    )
+  `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS public.app_settings (
+      setting_key TEXT PRIMARY KEY,
+      setting_json JSONB NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS public.app_data_state (
+      id SMALLINT PRIMARY KEY CHECK (id = 1),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS public.app_migrations (
+      migration_key TEXT PRIMARY KEY,
+      completed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+}
+
+async function migrateLegacyApplicationState(pool) {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const migration = await client.query(
+      "SELECT 1 FROM public.app_migrations WHERE migration_key = $1",
+      ["normalize_app_state_v1"]
+    );
+    if (migration.rows.length > 0) {
+      await client.query("COMMIT");
+      return;
+    }
+
+    const result = await client.query("SELECT state FROM public.app_state WHERE id = 1");
+    const state = result.rows[0]?.state;
+    if (state && !isApplicationState(state)) {
+      throw new Error("Legacy application state is invalid; normalized data migration was not completed");
+    }
+    if (state) await replaceApplicationState(client, state);
+    await client.query(
+      "INSERT INTO public.app_migrations (migration_key) VALUES ($1)",
+      ["normalize_app_state_v1"]
+    );
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
 async function initializeDatabase(pool) {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS public.app_state (
@@ -642,6 +780,8 @@ async function initializeDatabase(pool) {
   await initializeTopologyTables(pool);
   await migrateLegacyTopology(pool);
   await seedTopology(pool);
+  await initializeApplicationDataTables(pool);
+  await migrateLegacyApplicationState(pool);
 }
 
 function createServer(pool, redis = null) {
@@ -821,8 +961,7 @@ function createServer(pool, redis = null) {
       }
 
       if (requestPath === "/api/v1/state" && req.method === "GET") {
-        const result = await pool.query("SELECT state FROM public.app_state WHERE id = 1");
-        sendJson(res, 200, result.rows[0]?.state ?? null);
+        sendJson(res, 200, await readApplicationState(pool));
         return;
       }
 
@@ -836,12 +975,17 @@ function createServer(pool, redis = null) {
           sendJson(res, 400, { error:"Application state is missing required collections" });
           return;
         }
-        await pool.query(
-          `INSERT INTO public.app_state (id, state, updated_at)
-           VALUES (1, $1::jsonb, NOW())
-           ON CONFLICT (id) DO UPDATE SET state = EXCLUDED.state, updated_at = NOW()`,
-          [JSON.stringify(state)]
-        );
+        const client = await pool.connect();
+        try {
+          await client.query("BEGIN");
+          await replaceApplicationState(client, state);
+          await client.query("COMMIT");
+        } catch (error) {
+          await client.query("ROLLBACK");
+          throw error;
+        } finally {
+          client.release();
+        }
         sendJson(res, 200, { saved:true });
         return;
       }
