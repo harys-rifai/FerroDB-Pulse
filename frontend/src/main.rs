@@ -41,6 +41,27 @@ fn browser_window() -> Option<Window> {
     web_sys::window()
 }
 
+fn initial_page_from_path() -> Page {
+    let path = browser_window()
+        .and_then(|window| window.location().pathname().ok())
+        .unwrap_or_default();
+    if path.starts_with("/databases/") && path.ends_with("/metrics") {
+        Page::Detail
+    } else if path.starts_with("/databases") {
+        Page::Databases
+    } else if path.starts_with("/topology") {
+        Page::Topology
+    } else if path.starts_with("/users") {
+        Page::Users
+    } else if path.starts_with("/alerts") {
+        Page::Alerts
+    } else if path.starts_with("/settings") {
+        Page::Settings
+    } else {
+        Page::Dashboard
+    }
+}
+
 fn browser_storage() -> Option<Storage> {
     browser_window()?.local_storage().ok().flatten()
 }
@@ -109,7 +130,7 @@ fn App() -> Element {
     let mut databases = use_signal(Vec::<DatabaseInventory>::new);
     let mut users = use_signal(Vec::<UserProfile>::new);
     let mut metrics = use_signal(Vec::<MetricPoint>::new);
-    let mut page = use_signal(|| Page::Dashboard);
+    let mut page = use_signal(initial_page_from_path);
     let mut selected_database = use_signal(|| None::<DatabaseInventory>);
     let mut page_error = use_signal(String::new);
     let mut login_name = use_signal(|| "harys".to_string());
@@ -133,7 +154,27 @@ fn App() -> Element {
                     match get_json::<Vec<DatabaseInventory>>("/api/v1/databases", &access_token)
                         .await
                     {
-                        Ok(items) => databases.set(items),
+                        Ok(items) => {
+                            let path = browser_window()
+                                .and_then(|window| window.location().pathname().ok())
+                                .unwrap_or_default();
+                            if let Some(id) = path
+                                .strip_prefix("/databases/")
+                                .and_then(|path| path.strip_suffix("/metrics"))
+                                .and_then(|id| id.parse::<i64>().ok())
+                            {
+                                if let Some(database) =
+                                    items.iter().find(|database| database.id == id)
+                                {
+                                    selected_database.set(Some(database.clone()));
+                                    page.set(Page::Detail);
+                                }
+                            } else {
+                                databases.set(items.clone());
+                                page.set(initial_page_from_path());
+                            }
+                            databases.set(items);
+                        }
                         Err(error) => page_error.set(error),
                     }
                     if is_admin {
@@ -317,34 +358,64 @@ fn App() -> Element {
                     span { "FerroDB" }
                 }
                 nav { class: "side-nav",
-                    nav_button("Overview", Page::Dashboard, current_page, move || {
+                    NavButton {
+                        label: "Overview",
+                        target: Page::Dashboard,
+                        active: current_page,
+                        on_click: move |_| {
                         page.set(Page::Dashboard);
                         push_path("/");
-                    })
-                    nav_button("Databases", Page::Databases, current_page, move || {
+                        }
+                    }
+                    NavButton {
+                        label: "Databases",
+                        target: Page::Databases,
+                        active: current_page,
+                        on_click: move |_| {
                         page.set(Page::Databases);
                         push_path("/databases");
-                    })
-                    nav_button("Topology", Page::Topology, current_page, move || {
+                        }
+                    }
+                    NavButton {
+                        label: "Topology",
+                        target: Page::Topology,
+                        active: current_page,
+                        on_click: move |_| {
                         page.set(Page::Topology);
                         push_path("/topology/prod-core");
-                    })
+                        }
+                    }
                     if is_admin {
-                        nav_button("Users", Page::Users, current_page, move || {
+                        NavButton {
+                            label: "Users",
+                            target: Page::Users,
+                            active: current_page,
+                            on_click: move |_| {
                             page.set(Page::Users);
                             push_path("/users");
-                        })
+                            }
+                        }
                     }
-                    nav_button("Alerts", Page::Alerts, current_page, move || {
+                    NavButton {
+                        label: "Alerts",
+                        target: Page::Alerts,
+                        active: current_page,
+                        on_click: move |_| {
                         page.set(Page::Alerts);
                         push_path("/alerts");
-                    })
+                        }
+                    }
                 }
                 div { class: "sidebar-bottom",
-                    nav_button("Settings", Page::Settings, current_page, move || {
+                    NavButton {
+                        label: "Settings",
+                        target: Page::Settings,
+                        active: current_page,
+                        on_click: move |_| {
                         page.set(Page::Settings);
                         push_path("/settings");
-                    })
+                        }
+                    }
                     button {
                         class: "nav-item",
                         onclick: move |_| {
@@ -420,10 +491,10 @@ fn App() -> Element {
                                 }
                             }
                             section { class: "metrics-grid",
-                                metric_card("Monitored databases", &databases().len().to_string(), "From PostgreSQL inventory"),
-                                metric_card("Application", "Rust", "Axum API"),
-                                metric_card("Authentication", "Argon2id", "JWT bearer session"),
-                                metric_card("Cache", "Optional", "Redis cache can be enabled"),
+                                MetricCard { label: "Monitored databases", value: databases().len().to_string(), detail: "From PostgreSQL inventory" }
+                                MetricCard { label: "Application", value: "Rust".into(), detail: "Axum API" }
+                                MetricCard { label: "Authentication", value: "Argon2id".into(), detail: "JWT bearer session" }
+                                MetricCard { label: "Cache", value: "Optional".into(), detail: "Redis cache can be enabled" }
                             }
                             section { class: "database-panel",
                                 div { class: "panel-toolbar", strong { "Database inventory" } }
@@ -434,8 +505,7 @@ fn App() -> Element {
                                             th { "Connections" } th { "TPS" } th { "Status" } th { "" }
                                         } }
                                         tbody {
-                                            for database in databases().iter() {
-                                                let selected = database.clone();
+                                            for database in databases().iter().cloned() {
                                                 tr {
                                                     td { div { class: "db-name",
                                                         div { class: "db-logo", "{engine_icon(database.db_type.as_deref())}" }
@@ -451,10 +521,10 @@ fn App() -> Element {
                                                     td { span { class: status_class(database.status.as_deref()), "{database.status.as_deref().unwrap_or(\"UNKNOWN\")}" } }
                                                     td { button { class: "table-action",
                                                         onclick: move |_| {
-                                                            selected_database.set(Some(selected.clone()));
+                                                            selected_database.set(Some(database.clone()));
                                                             metrics.set(Vec::new());
                                                             page.set(Page::Detail);
-                                                            push_path(&format!("/databases/{}/metrics?range=1h", selected.id));
+                                                            push_path(&format!("/databases/{}/metrics?range=1h", database.id));
                                                         },
                                                         "Details"
                                                     } }
@@ -483,10 +553,10 @@ fn App() -> Element {
                                     }, "← Databases" }
                                 }
                                 section { class: "detail-metrics",
-                                    detail_stat("Host CPU", metric_points.first().map(|point| format!("{:.1}%", point.host_cpu_pct)).unwrap_or_else(|| "—".into())),
-                                    detail_stat("Host memory", metric_points.first().map(|point| format!("{:.1}%", point.host_memory_pct)).unwrap_or_else(|| "—".into())),
-                                    detail_stat("Active sessions", metric_points.first().map(|point| point.active_sessions.to_string()).unwrap_or_else(|| "—".into())),
-                                    detail_stat("Transactions/s", metric_points.first().map(|point| format!("{:.2}", point.transactions_per_sec)).unwrap_or_else(|| "—".into())),
+                                    DetailStat { label: "Host CPU", value: metric_points.first().map(|point| format!("{:.1}%", point.host_cpu_pct)).unwrap_or_else(|| "—".into()) }
+                                    DetailStat { label: "Host memory", value: metric_points.first().map(|point| format!("{:.1}%", point.host_memory_pct)).unwrap_or_else(|| "—".into()) }
+                                    DetailStat { label: "Active sessions", value: metric_points.first().map(|point| point.active_sessions.to_string()).unwrap_or_else(|| "—".into()) }
+                                    DetailStat { label: "Transactions/s", value: metric_points.first().map(|point| format!("{:.2}", point.transactions_per_sec)).unwrap_or_else(|| "—".into()) }
                                 }
                                 section { class: "detail-charts",
                                     article { class: "detail-chart-card",
@@ -580,22 +650,24 @@ fn App() -> Element {
     }
 }
 
-fn nav_button(
+#[component]
+fn NavButton(
     label: &'static str,
     target: Page,
     active: Page,
-    on_click: impl FnMut() + 'static,
+    on_click: EventHandler<()>,
 ) -> Element {
     rsx! {
         button {
             class: if target == active { "nav-item active" } else { "nav-item" },
-            onclick: move |_| on_click(),
+            onclick: move |_| on_click.call(()),
             span { "{label}" }
         }
     }
 }
 
-fn metric_card(label: &'static str, value: &str, detail: &'static str) -> Element {
+#[component]
+fn MetricCard(label: &'static str, value: String, detail: &'static str) -> Element {
     rsx! {
         article { class: "metric-card",
             div { class: "metric-head", span { class: "metric-icon green", "●" }, span { class: "trend up", "{detail}" } }
@@ -605,7 +677,8 @@ fn metric_card(label: &'static str, value: &str, detail: &'static str) -> Elemen
     }
 }
 
-fn detail_stat(label: &'static str, value: String) -> Element {
+#[component]
+fn DetailStat(label: &'static str, value: String) -> Element {
     rsx! {
         article { span { "{label}" } strong { "{value}" } small { "Live app metric" } }
     }

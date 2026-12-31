@@ -569,13 +569,12 @@ async fn authenticated_claims(state: &AppState, headers: &HeaderMap) -> Result<C
     if revoked {
         return Err(ApiFailure::unauthorized());
     }
-    let current_role: Option<String> = sqlx::query_scalar(
-        "SELECT role FROM master.users WHERE id = $1 AND is_active = TRUE",
-    )
-    .bind(claims.sub)
-    .fetch_optional(&state.pool)
-    .await
-    .map_err(ApiFailure::internal)?;
+    let current_role: Option<String> =
+        sqlx::query_scalar("SELECT role FROM master.users WHERE id = $1 AND is_active = TRUE")
+            .bind(claims.sub)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(ApiFailure::internal)?;
     claims.role = current_role.ok_or_else(ApiFailure::unauthorized)?;
     Ok(claims)
 }
