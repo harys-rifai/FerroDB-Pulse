@@ -439,23 +439,29 @@ function attachTopologyCanvasInteractions(graph) {
   const svg = document.getElementById("topologyCanvas");
   const tooltip = document.getElementById("topologyTooltip");
   let interaction = null;
+  let pendingNodeClickId = null;
   svg.addEventListener("pointerdown", event => {
     const point = topologySvgPoint(event, svg);
     const nodeElement = event.target.closest(".topology-node");
     if (nodeElement) {
       const node = graph.nodes.find(item => item.id === nodeElement.dataset.nodeId);
       if (!node) return;
+      pendingNodeClickId = node.id;
       const world = topologyWorldPoint(point, graph);
-      interaction = { mode:"node", nodeId:node.id, offsetX:world.x - node.pos_x, offsetY:world.y - node.pos_y, moved:false };
+      interaction = { mode:"node", nodeId:node.id, startPoint:point, offsetX:world.x - node.pos_x, offsetY:world.y - node.pos_y, moved:false };
       svg.setPointerCapture(event.pointerId);
       event.preventDefault();
       return;
     }
-    interaction = { mode:"pan", point, viewportX:graph.viewport.x, viewportY:graph.viewport.y, moved:false };
+    pendingNodeClickId = null;
+    interaction = { mode:"pan", point, startPoint:point, viewportX:graph.viewport.x, viewportY:graph.viewport.y, moved:false };
     svg.setPointerCapture(event.pointerId);
   });
   svg.addEventListener("pointermove", event => {
     const point = topologySvgPoint(event, svg);
+    if (interaction && !interaction.moved &&
+        Math.hypot(point.x - interaction.startPoint.x, point.y - interaction.startPoint.y) < 4) return;
+    if (interaction && !interaction.moved) pendingNodeClickId = null;
     if (interaction?.mode === "node") {
       const world = topologyWorldPoint(point, graph);
       const node = graph.nodes.find(item => item.id === interaction.nodeId);
@@ -490,6 +496,8 @@ function attachTopologyCanvasInteractions(graph) {
     const moved = interaction.moved;
     interaction = null;
     suppressTopologyClick = moved;
+    if (moved) pendingNodeClickId = null;
+    if (moved) window.setTimeout(() => { suppressTopologyClick = false; }, 0);
     if (moved && ["ADMIN","DBA"].includes(currentSessionRole())) scheduleTopologySave(true);
     else if (moved) updateTopologySaveState("saved");
     if (svg.hasPointerCapture(event.pointerId)) svg.releasePointerCapture(event.pointerId);
@@ -503,8 +511,10 @@ function attachTopologyCanvasInteractions(graph) {
       return;
     }
     const nodeElement = event.target.closest(".topology-node");
-    if (nodeElement) {
-      topologySelectedNodeId = nodeElement.dataset.nodeId;
+    const nodeId = nodeElement?.dataset.nodeId || pendingNodeClickId;
+    pendingNodeClickId = null;
+    if (nodeId) {
+      topologySelectedNodeId = nodeId;
       renderTopologyDrawer(graph, topologySelectedNodeId);
       document.querySelector(".topology-layout").classList.add("with-drawer");
       document.getElementById("topologyDrawer").classList.remove("hidden");
@@ -778,6 +788,7 @@ profileDropdown.querySelectorAll("[data-profile-action]").forEach(button => butt
   if (action === "logout") document.getElementById("logoutButton").click();
 }));
 document.getElementById("logoutButton").addEventListener("click", () => {
+  stopDetailMetricsPolling();
   localStorage.removeItem(sessionKey);
   topologyEventSource?.close();
   topologyEventSource = null;
