@@ -53,7 +53,7 @@ pub struct LoginRequest {
 #[serde(rename_all = "camelCase")]
 pub struct LoginResponse {
     pub access_token: String,
-    pub token_type: &'static str,
+    pub token_type: String,
     pub user: UserProfile,
 }
 
@@ -74,9 +74,16 @@ pub fn sanitize_connection_config(config: &mut Value) {
         Value::Object(fields) => {
             fields.retain(|key, _| {
                 let key = key.to_ascii_lowercase();
-                !["password", "secret", "token", "credential", "certificate", "wallet"]
-                    .iter()
-                    .any(|sensitive| key.contains(sensitive))
+                ![
+                    "password",
+                    "secret",
+                    "token",
+                    "credential",
+                    "certificate",
+                    "wallet",
+                ]
+                .iter()
+                .any(|sensitive| key.contains(sensitive))
             });
             for value in fields.values_mut() {
                 sanitize_connection_config(value);
@@ -106,6 +113,9 @@ mod tests {
 
         sanitize_connection_config(&mut config);
 
-        assert_eq!(config, json!({"ssl_mode":"require","nested":[{"timeout":5}]}));
+        assert_eq!(
+            config,
+            json!({"ssl_mode":"require","nested":[{"timeout":5}]})
+        );
     }
 }

@@ -13,14 +13,14 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 use ferrodb_shared::{
-    sanitize_connection_config, DatabaseInventory, ErrorDetail, ErrorResponse, LoginRequest,
-    LoginResponse, MetricPoint, UserProfile,
+    DatabaseInventory, ErrorDetail, ErrorResponse, LoginRequest, LoginResponse, MetricPoint,
+    UserProfile,
 };
 use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation};
 use rand::rngs::OsRng;
 use redis::Client as RedisClient;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::json;
 use sqlx::{postgres::PgPoolOptions, FromRow, PgPool, Row};
 use sysinfo::System;
 use tokio::{net::TcpListener, time::interval};
@@ -43,6 +43,7 @@ struct Claims {
     sub: i64,
     username: String,
     role: String,
+    jti: String,
     exp: usize,
     iat: usize,
 }
@@ -178,7 +179,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .fallback_service(
             ServeDir::new(&frontend_dist)
                 .append_index_html_on_directories(true)
-                .fallback(get(spa_index)),
+                .fallback(get(spa_index).with_state(state.clone())),
         )
         .with_state(state)
         .layer(TraceLayer::new_for_http());
@@ -198,6 +199,8 @@ async fn initialize_database(pool: &PgPool) -> Result<(), sqlx::Error> {
         "CREATE TABLE IF NOT EXISTS master.users (id BIGSERIAL PRIMARY KEY, sort_order INTEGER NOT NULL DEFAULT 0, present_fields TEXT[] NOT NULL DEFAULT '{}', extra_json JSONB NOT NULL DEFAULT '{}'::jsonb, full_name TEXT, username TEXT NOT NULL, email TEXT, password TEXT, password_hash TEXT, role TEXT NOT NULL DEFAULT 'VIEWER', status TEXT NOT NULL DEFAULT 'Active', last_login TEXT, is_active BOOLEAN NOT NULL DEFAULT TRUE)",
         "ALTER TABLE master.users ADD COLUMN IF NOT EXISTS password_hash TEXT",
         "ALTER TABLE master.users ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE",
+        "CREATE TABLE IF NOT EXISTS master.monitored_databases (id BIGSERIAL PRIMARY KEY, sort_order INTEGER NOT NULL DEFAULT 0, present_fields TEXT[] NOT NULL DEFAULT '{}', extra_json JSONB NOT NULL DEFAULT '{}'::jsonb, name TEXT, db_name TEXT, host TEXT, port INTEGER, db_type TEXT, connections INTEGER, tps TEXT, status TEXT, is_saas BOOLEAN, is_active BOOLEAN, connection_config JSONB NOT NULL DEFAULT '{}'::jsonb)",
+        "CREATE TABLE IF NOT EXISTS master.revoked_tokens (jti TEXT PRIMARY KEY, expires_at TIMESTAMPTZ NOT NULL)",
         "CREATE TABLE IF NOT EXISTS public.app_versions (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, version TEXT NOT NULL UNIQUE, released_at TIMESTAMPTZ NOT NULL DEFAULT NOW())",
         "CREATE TABLE IF NOT EXISTS resource.postgres_metric_samples (id BIGSERIAL PRIMARY KEY, sampled_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), host_cpu_pct DOUBLE PRECISION NOT NULL, host_memory_pct DOUBLE PRECISION NOT NULL, host_memory_used_bytes BIGINT NOT NULL, host_memory_total_bytes BIGINT NOT NULL, database_name TEXT NOT NULL, transactions_total BIGINT NOT NULL, rows_processed_total BIGINT NOT NULL, transactions_per_sec DOUBLE PRECISION NOT NULL, rows_per_sec DOUBLE PRECISION NOT NULL, cache_hit_pct DOUBLE PRECISION NOT NULL, active_sessions INTEGER NOT NULL, database_size_bytes BIGINT NOT NULL)",
         "CREATE INDEX IF NOT EXISTS idx_postgres_metric_samples_time ON resource.postgres_metric_samples (sampled_at DESC)",
@@ -226,31 +229,57 @@ async fn migrate_user_passwords(pool: &PgPool) -> Result<(), Box<dyn std::error:
             .execute(pool)
             .await?;
     }
+    sqlx::query(
+            "UPDATE master.users SET password = NULL WHERE password_hash IS NOT NULL AND password IS NOT NULL",
+    )
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
 async fn seed_admin(pool: &PgPool) -> Result<(), Box<dyn std::error::Error>> {
-    let exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM master.users WHERE lower(username) = 'harys')",
+    let existing: Option<(i64, Option<String>)> = sqlx::query_as(
+        "SELECT id, password_hash FROM master.users WHERE lower(username) = 'harys' LIMIT 1",
     )
-    .fetch_one(pool)
+    .fetch_optional(pool)
     .await?;
-    if !exists {
-        let hash = hash_password("1234")?;
-        sqlx::query(
-            "INSERT INTO master.users (full_name, username, email, password_hash, role, status, is_active) VALUES ('Harys', 'harys', 'harys@ferrodb.local', $1, 'ADMIN', 'Active', TRUE)",
-        )
-        .bind(hash)
-        .execute(pool)
-        .await?;
+    match existing {
+        Some((id, existing_hash)) if existing_hash.as_deref().is_none_or(str::is_empty) => {
+            let hash = hash_password("1234")?;
+            sqlx::query(
+                "UPDATE master.users SET password_hash = $1, password = NULL, role = 'ADMIN', status = 'Active', is_active = TRUE WHERE id = $2",
+            )
+            .bind(hash)
+            .bind(id)
+            .execute(pool)
+            .await?;
+        }
+        None => {
+            let hash = hash_password("1234")?;
+            sqlx::query(
+                "INSERT INTO master.users (full_name, username, email, password_hash, role, status, is_active) VALUES ('Harys', 'harys', 'harys@ferrodb.local', $1, 'ADMIN', 'Active', TRUE)",
+            )
+            .bind(hash)
+            .execute(pool)
+            .await?;
+        }
+        Some((id, _)) => {
+            sqlx::query(
+                "UPDATE master.users SET password = NULL, role = 'ADMIN', status = 'Active', is_active = TRUE WHERE id = $1",
+            )
+            .bind(id)
+            .execute(pool)
+            .await?;
+        }
     }
     Ok(())
 }
 
-fn hash_password(password: &str) -> Result<String, argon2::password_hash::Error> {
+fn hash_password(password: &str) -> Result<String, std::io::Error> {
     let salt = SaltString::generate(&mut OsRng);
     Ok(Argon2::default()
-        .hash_password(password.as_bytes(), &salt)?
+        .hash_password(password.as_bytes(), &salt)
+        .map_err(|error| std::io::Error::other(error.to_string()))?
         .to_string())
 }
 
@@ -349,6 +378,7 @@ async fn login(
         sub: row.id,
         username: row.username,
         role,
+        jti: Uuid::new_v4().to_string(),
         iat: now,
         exp: now + 30 * 60,
     };
@@ -358,14 +388,16 @@ async fn login(
         &EncodingKey::from_secret(&state.jwt_secret),
     )
     .map_err(ApiFailure::internal)?;
-    sqlx::query("UPDATE master.users SET last_login = to_char(NOW(), 'YYYY-MM-DD HH24:MI') WHERE id = $1")
-        .bind(row.id)
-        .execute(&state.pool)
-        .await
-        .map_err(ApiFailure::internal)?;
+    sqlx::query(
+        "UPDATE master.users SET last_login = to_char(NOW(), 'YYYY-MM-DD HH24:MI') WHERE id = $1",
+    )
+    .bind(row.id)
+    .execute(&state.pool)
+    .await
+    .map_err(ApiFailure::internal)?;
     Ok(Json(LoginResponse {
         access_token: token,
-        token_type: "Bearer",
+        token_type: "Bearer".into(),
         user,
     }))
 }
@@ -374,7 +406,7 @@ async fn me(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<UserProfile>, ApiFailure> {
-    let claims = authenticated_claims(&state, &headers)?;
+    let claims = authenticated_claims(&state, &headers).await?;
     let row = sqlx::query_as::<_, UserRow>(
         "SELECT id, full_name, username, email, role, status, last_login, is_active FROM master.users WHERE id = $1",
     )
@@ -391,20 +423,28 @@ async fn logout(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<StatusCode, ApiFailure> {
-    let claims = authenticated_claims(&state, &headers)?;
+    let claims = authenticated_claims(&state, &headers).await?;
+    sqlx::query("INSERT INTO master.revoked_tokens (jti, expires_at) VALUES ($1, NOW() + INTERVAL '30 minutes') ON CONFLICT (jti) DO NOTHING")
+        .bind(&claims.jti)
+        .execute(&state.pool)
+        .await
+        .map_err(ApiFailure::internal)?;
     if let Some(redis) = &state.redis {
-        let mut connection = redis
-            .get_multiplexed_async_connection()
-            .await
-            .map_err(ApiFailure::internal)?;
-        redis::cmd("SET")
-            .arg(format!("auth:revoked:{}", claims.sub))
-            .arg("1")
-            .arg("EX")
-            .arg(30 * 60)
-            .query_async::<()>(&mut connection)
-            .await
-            .map_err(ApiFailure::internal)?;
+        match redis.get_multiplexed_async_connection().await {
+            Ok(mut connection) => {
+                if let Err(error) = redis::cmd("SET")
+                    .arg(format!("auth:session:{}", claims.jti))
+                    .arg("1")
+                    .arg("EX")
+                    .arg(30 * 60)
+                    .query_async::<()>(&mut connection)
+                    .await
+                {
+                    warn!(%error, "JWT revoked in PostgreSQL but Redis cache update failed");
+                }
+            }
+            Err(error) => warn!(%error, "JWT revoked in PostgreSQL; Redis is unavailable"),
+        }
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -413,7 +453,7 @@ async fn databases(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<DatabaseInventory>>, ApiFailure> {
-    authenticated_claims(&state, &headers)?;
+    authenticated_claims(&state, &headers).await?;
     let cache_key = "mon:v1:inv:list";
     if let Some(redis) = &state.redis {
         if let Ok(mut connection) = redis.get_multiplexed_async_connection().await {
@@ -453,7 +493,7 @@ async fn users(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<UserProfile>>, ApiFailure> {
-    let claims = authenticated_claims(&state, &headers)?;
+    let claims = authenticated_claims(&state, &headers).await?;
     if claims.role != "ADMIN" {
         return Err(ApiFailure::forbidden());
     }
@@ -471,7 +511,7 @@ async fn postgres_metrics(
     headers: HeaderMap,
     Query(query): Query<MetricsQuery>,
 ) -> Result<Json<MetricsResponse>, ApiFailure> {
-    authenticated_claims(&state, &headers)?;
+    authenticated_claims(&state, &headers).await?;
     let seconds = match query.range.as_deref().unwrap_or("1h") {
         "1m" => 60,
         "15m" => 900,
@@ -498,26 +538,45 @@ async fn postgres_metrics(
     Ok(Json(MetricsResponse {
         source: MetricsSource {
             source_type: "postgresql",
-            database: env::var("APP_DATABASE_LABEL").unwrap_or_else(|_| "Application PostgreSQL".into()),
+            database: env::var("APP_DATABASE_LABEL")
+                .unwrap_or_else(|_| "Application PostgreSQL".into()),
         },
         current: metrics.first().cloned(),
         metrics,
     }))
 }
 
-fn authenticated_claims(state: &AppState, headers: &HeaderMap) -> Result<Claims, ApiFailure> {
+async fn authenticated_claims(state: &AppState, headers: &HeaderMap) -> Result<Claims, ApiFailure> {
     let token = headers
         .get(AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
         .ok_or_else(ApiFailure::unauthorized)?;
-    let claims = decode::<Claims>(
+    let mut claims = decode::<Claims>(
         token,
         &DecodingKey::from_secret(&state.jwt_secret),
         &Validation::default(),
     )
     .map_err(|_| ApiFailure::unauthorized())?
     .claims;
+    let revoked: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM master.revoked_tokens WHERE jti = $1 AND expires_at > NOW())",
+    )
+    .bind(&claims.jti)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(ApiFailure::internal)?;
+    if revoked {
+        return Err(ApiFailure::unauthorized());
+    }
+    let current_role: Option<String> = sqlx::query_scalar(
+        "SELECT role FROM master.users WHERE id = $1 AND is_active = TRUE",
+    )
+    .bind(claims.sub)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(ApiFailure::internal)?;
+    claims.role = current_role.ok_or_else(ApiFailure::unauthorized)?;
     Ok(claims)
 }
 

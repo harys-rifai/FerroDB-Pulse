@@ -1,0 +1,667 @@
+use std::fmt::Write;
+
+use dioxus::prelude::*;
+use ferrodb_shared::{
+    DatabaseInventory, ErrorResponse, LoginRequest, LoginResponse, MetricPoint, UserProfile,
+};
+use gloo_net::http::{Request, Response};
+use gloo_timers::future::TimeoutFuture;
+use serde::de::DeserializeOwned;
+use wasm_bindgen::JsValue;
+use web_sys::{Storage, Window};
+
+const SESSION_KEY: &str = "ferrodb_pulse_access_token";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Page {
+    Dashboard,
+    Databases,
+    Users,
+    Alerts,
+    Topology,
+    Settings,
+    Detail,
+}
+
+impl Page {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Dashboard => "Overview",
+            Self::Databases => "Databases",
+            Self::Users => "Users",
+            Self::Alerts => "Alerts",
+            Self::Topology => "Topology",
+            Self::Settings => "Settings",
+            Self::Detail => "Database metrics",
+        }
+    }
+}
+
+fn browser_window() -> Option<Window> {
+    web_sys::window()
+}
+
+fn browser_storage() -> Option<Storage> {
+    browser_window()?.local_storage().ok().flatten()
+}
+
+fn stored_token() -> Option<String> {
+    browser_storage()?.get_item(SESSION_KEY).ok().flatten()
+}
+
+fn save_token(token: Option<&str>) {
+    if let Some(storage) = browser_storage() {
+        match token {
+            Some(value) => {
+                let _ = storage.set_item(SESSION_KEY, value);
+            }
+            None => {
+                let _ = storage.remove_item(SESSION_KEY);
+            }
+        }
+    }
+}
+
+fn push_path(path: &str) {
+    if let Some(history) = browser_window().and_then(|window| window.history().ok()) {
+        let _ = history.push_state_with_url(&JsValue::NULL, "", Some(path));
+    }
+}
+
+async fn response_json<T: DeserializeOwned>(response: Response) -> Result<T, String> {
+    let status = response.status();
+    let body = response.text().await.map_err(|error| error.to_string())?;
+    if !(200..300).contains(&status) {
+        let message = serde_json::from_str::<ErrorResponse>(&body)
+            .map(|error| error.error.message)
+            .unwrap_or_else(|_| format!("Request failed with HTTP {status}"));
+        return Err(message);
+    }
+    serde_json::from_str(&body).map_err(|error| format!("Invalid API response: {error}"))
+}
+
+async fn get_json<T: DeserializeOwned>(path: &str, token: &str) -> Result<T, String> {
+    let response = Request::get(path)
+        .header("Authorization", &format!("Bearer {token}"))
+        .send()
+        .await
+        .map_err(|error| error.to_string())?;
+    response_json(response).await
+}
+
+async fn post_json<B: serde::Serialize, T: DeserializeOwned>(
+    path: &str,
+    body: &B,
+) -> Result<T, String> {
+    let response = Request::post(path)
+        .json(body)
+        .map_err(|error| error.to_string())?
+        .send()
+        .await
+        .map_err(|error| error.to_string())?;
+    response_json(response).await
+}
+
+#[component]
+fn App() -> Element {
+    let mut token = use_signal(stored_token);
+    let mut user = use_signal(|| None::<UserProfile>);
+    let mut databases = use_signal(Vec::<DatabaseInventory>::new);
+    let mut users = use_signal(Vec::<UserProfile>::new);
+    let mut metrics = use_signal(Vec::<MetricPoint>::new);
+    let mut page = use_signal(|| Page::Dashboard);
+    let mut selected_database = use_signal(|| None::<DatabaseInventory>);
+    let mut page_error = use_signal(String::new);
+    let mut login_name = use_signal(|| "harys".to_string());
+    let mut login_password = use_signal(String::new);
+    let mut login_error = use_signal(String::new);
+    let mut login_busy = use_signal(|| false);
+    let mut profile_open = use_signal(|| false);
+
+    use_effect(move || {
+        let Some(access_token) = token() else {
+            user.set(None);
+            databases.set(Vec::new());
+            users.set(Vec::new());
+            return;
+        };
+        spawn(async move {
+            match get_json::<UserProfile>("/api/v1/auth/me", &access_token).await {
+                Ok(profile) => {
+                    let is_admin = profile.role == "ADMIN";
+                    user.set(Some(profile));
+                    match get_json::<Vec<DatabaseInventory>>("/api/v1/databases", &access_token)
+                        .await
+                    {
+                        Ok(items) => databases.set(items),
+                        Err(error) => page_error.set(error),
+                    }
+                    if is_admin {
+                        match get_json::<Vec<UserProfile>>("/api/v1/users", &access_token).await {
+                            Ok(items) => users.set(items),
+                            Err(error) => page_error.set(error),
+                        }
+                    }
+                }
+                Err(_) => {
+                    save_token(None);
+                    token.set(None);
+                    login_error.set("Your session expired. Please sign in again.".into());
+                }
+            }
+        });
+    });
+
+    use_resource(move || {
+        let current_page = page();
+        let access_token = token();
+        let database_id = selected_database().map(|database| database.id);
+        async move {
+            if current_page != Page::Detail {
+                metrics.set(Vec::new());
+                return;
+            }
+            let (Some(access_token), Some(database_id)) = (access_token, database_id) else {
+                return;
+            };
+            loop {
+                match get_json::<serde_json::Value>(
+                    "/api/v1/metrics/postgres?range=1h",
+                    &access_token,
+                )
+                .await
+                {
+                    Ok(response) => {
+                        let points = response
+                            .get("metrics")
+                            .cloned()
+                            .and_then(|value| {
+                                serde_json::from_value::<Vec<MetricPoint>>(value).ok()
+                            })
+                            .unwrap_or_default();
+                        metrics.set(points);
+                        page_error.set(String::new());
+                    }
+                    Err(error) => page_error.set(error),
+                }
+                let still_selected = selected_database().map(|database| database.id)
+                    == Some(database_id)
+                    && page() == Page::Detail;
+                if !still_selected {
+                    return;
+                }
+                TimeoutFuture::new(10_000).await;
+            }
+        }
+    });
+
+    let profile = user();
+    let access_token = token();
+    if access_token.is_none() || profile.is_none() {
+        return rsx! {
+            document::Link { rel: "stylesheet", href: "/styles.css" }
+            main { id: "loginPage", class: "login-page",
+                section { class: "login-brand", "aria-label": "FerroDB Pulse overview",
+                    div { class: "brand-grid" }
+                    div { class: "brand-content",
+                        div { class: "brand-logo",
+                            div { class: "logo-mark pulse-mark", span {} }
+                            span { "FerroDB Pulse" }
+                        }
+                        div { class: "brand-copy",
+                            div { class: "live-pill", span {}, " RUST · DIOXUS · POSTGRESQL" }
+                            h1 { "One view." br {} em { "Every database." } }
+                            p { "Real-time health and performance monitoring across your database fleet." }
+                        }
+                        div { class: "brand-footer",
+                            div { strong { "{databases().len()}" } span { "Databases" } }
+                            div { strong { "PostgreSQL" } span { "Storage" } }
+                            div { strong { "Rust" } span { "Backend" } }
+                        }
+                    }
+                }
+                section { class: "login-form-panel",
+                    form {
+                        class: "login-card",
+                        onsubmit: move |event| {
+                            event.prevent_default();
+                            if login_busy() { return; }
+                            login_busy.set(true);
+                            login_error.set(String::new());
+                            let request = LoginRequest {
+                                username: login_name(),
+                                password: login_password(),
+                            };
+                            spawn(async move {
+                                match post_json::<_, LoginResponse>("/api/v1/auth/login", &request).await {
+                                    Ok(response) => {
+                                        save_token(Some(&response.access_token));
+                                        user.set(Some(response.user));
+                                        token.set(Some(response.access_token));
+                                        page.set(Page::Dashboard);
+                                        push_path("/");
+                                    }
+                                    Err(error) => login_error.set(error),
+                                }
+                                login_busy.set(false);
+                            });
+                        },
+                        div { class: "mobile-brand",
+                            div { class: "logo-mark pulse-mark", span {} }
+                            strong { "FerroDB Pulse" }
+                        }
+                        div { class: "login-heading",
+                            h2 { "Welcome back" }
+                            p { "Sign in to your monitoring workspace" }
+                        }
+                        label { class: "field",
+                            span { "Username or email" }
+                            div { class: "input-wrap",
+                                input {
+                                    name: "username",
+                                    autocomplete: "username",
+                                    placeholder: "Enter your username",
+                                    value: "{login_name}",
+                                    oninput: move |event| login_name.set(event.value()),
+                                }
+                            }
+                        }
+                        label { class: "field",
+                            span { "Password" }
+                            div { class: "input-wrap",
+                                input {
+                                    name: "password",
+                                    r#type: "password",
+                                    autocomplete: "current-password",
+                                    placeholder: "Enter your password",
+                                    value: "{login_password}",
+                                    oninput: move |event| login_password.set(event.value()),
+                                }
+                            }
+                        }
+                        if !login_error().is_empty() {
+                            p { class: "login-error", role: "alert", "{login_error}" }
+                        }
+                        button { class: "sign-in", r#type: "submit", disabled: login_busy(),
+                            span { if login_busy() { "Signing in…" } else { "Sign in" } }
+                            span { class: "arrow", "→" }
+                        }
+                        div { class: "secure-note", "Protected by Argon2id and signed access tokens" }
+                    }
+                }
+            }
+        };
+    }
+
+    let current_user = profile.unwrap();
+    let is_admin = current_user.role == "ADMIN";
+    let current_page = page();
+    let current_database = selected_database();
+    let metric_points = metrics();
+    let cpu_line = chart_points(metric_points.iter().map(|point| point.host_cpu_pct), 100.0);
+    let memory_line = chart_points(
+        metric_points.iter().map(|point| point.host_memory_pct),
+        100.0,
+    );
+    let transaction_line = chart_points(
+        metric_points.iter().map(|point| point.transactions_per_sec),
+        max_metric(&metric_points, |point| point.transactions_per_sec),
+    );
+
+    rsx! {
+        document::Link { rel: "stylesheet", href: "/styles.css" }
+        main { id: "app", class: "app",
+            aside { class: "sidebar",
+                div { class: "sidebar-brand",
+                    div { class: "logo-mark pulse-mark", span {} }
+                    span { "FerroDB" }
+                }
+                nav { class: "side-nav",
+                    nav_button("Overview", Page::Dashboard, current_page, move || {
+                        page.set(Page::Dashboard);
+                        push_path("/");
+                    })
+                    nav_button("Databases", Page::Databases, current_page, move || {
+                        page.set(Page::Databases);
+                        push_path("/databases");
+                    })
+                    nav_button("Topology", Page::Topology, current_page, move || {
+                        page.set(Page::Topology);
+                        push_path("/topology/prod-core");
+                    })
+                    if is_admin {
+                        nav_button("Users", Page::Users, current_page, move || {
+                            page.set(Page::Users);
+                            push_path("/users");
+                        })
+                    }
+                    nav_button("Alerts", Page::Alerts, current_page, move || {
+                        page.set(Page::Alerts);
+                        push_path("/alerts");
+                    })
+                }
+                div { class: "sidebar-bottom",
+                    nav_button("Settings", Page::Settings, current_page, move || {
+                        page.set(Page::Settings);
+                        push_path("/settings");
+                    })
+                    button {
+                        class: "nav-item",
+                        onclick: move |_| {
+                            let access_token = token();
+                            if let Some(access_token) = access_token {
+                                spawn(async move {
+                                    let _ = Request::post("/api/v1/auth/logout")
+                                        .header("Authorization", &format!("Bearer {access_token}"))
+                                        .send()
+                                        .await;
+                                });
+                            }
+                            save_token(None);
+                            token.set(None);
+                            user.set(None);
+                            page.set(Page::Dashboard);
+                            push_path("/");
+                        },
+                        span { "↪" }
+                        span { "Log out" }
+                    }
+                }
+            }
+            section { class: "workspace",
+                header { class: "topbar",
+                    div { class: "breadcrumbs", span { "Monitoring" } b { "/" } strong { "{current_page.title()}" } }
+                    div { class: "topbar-actions",
+                        div { class: "system-status", span {}, b { "Rust backend" } small { "PostgreSQL storage" } }
+                        div { class: "profile-menu",
+                            button {
+                                class: "profile-button",
+                                aria_expanded: "{profile_open()}",
+                                onclick: move |_| profile_open.set(!profile_open()),
+                                div { class: "avatar", "{initials(&current_user)}" }
+                                div { strong { "{current_user.name.as_deref().unwrap_or(&current_user.username)}" } small { "{current_user.role}" } }
+                                span { "⌄" }
+                            }
+                            if profile_open() {
+                                div { class: "profile-dropdown",
+                                    button { onclick: move |_| { page.set(Page::Settings); profile_open.set(false); push_path("/settings"); },
+                                        span { "Settings" } small { "System preferences" }
+                                    }
+                                    button { class: "logout-option", onclick: move |_| {
+                                        save_token(None);
+                                        token.set(None);
+                                        user.set(None);
+                                        profile_open.set(false);
+                                        push_path("/");
+                                    }, span { "Log out" } }
+                                }
+                            }
+                        }
+                    }
+                }
+                match current_page {
+                    Page::Dashboard | Page::Databases => rsx! {
+                        div { class: "page-view",
+                            div { class: "page-heading",
+                                div { h1 { if current_page == Page::Dashboard { "Database Overview" } else { "Database Inventory" } }
+                                    p { "Monitoring data stored in PostgreSQL" }
+                                }
+                                div { class: "heading-actions",
+                                    button { class: "secondary-button", onclick: move |_| {
+                                        if let Some(access_token) = token() {
+                                            spawn(async move {
+                                                match get_json::<Vec<DatabaseInventory>>("/api/v1/databases", &access_token).await {
+                                                    Ok(items) => databases.set(items),
+                                                    Err(error) => page_error.set(error),
+                                                }
+                                            });
+                                        }
+                                    }, "Refresh" }
+                                }
+                            }
+                            section { class: "metrics-grid",
+                                metric_card("Monitored databases", &databases().len().to_string(), "From PostgreSQL inventory"),
+                                metric_card("Application", "Rust", "Axum API"),
+                                metric_card("Authentication", "Argon2id", "JWT bearer session"),
+                                metric_card("Cache", "Optional", "Redis cache can be enabled"),
+                            }
+                            section { class: "database-panel",
+                                div { class: "panel-toolbar", strong { "Database inventory" } }
+                                div { class: "table-wrap",
+                                    table {
+                                        thead { tr {
+                                            th { "Database" } th { "Host" } th { "Port" } th { "Engine" }
+                                            th { "Connections" } th { "TPS" } th { "Status" } th { "" }
+                                        } }
+                                        tbody {
+                                            for database in databases().iter() {
+                                                let selected = database.clone();
+                                                tr {
+                                                    td { div { class: "db-name",
+                                                        div { class: "db-logo", "{engine_icon(database.db_type.as_deref())}" }
+                                                        div { strong { "{database.name.as_deref().unwrap_or(\"Unnamed\")}" }
+                                                            small { "{database.db_name.as_deref().unwrap_or(\"—\")}" }
+                                                        }
+                                                    } }
+                                                    td { class: "host", "{database.host.as_deref().unwrap_or(\"—\")}" }
+                                                    td { "{database.port.unwrap_or_default()}" }
+                                                    td { span { class: "engine-badge", "{database.db_type.as_deref().unwrap_or(\"UNKNOWN\")}" } }
+                                                    td { "{database.connections.unwrap_or_default()}" }
+                                                    td { "{database.tps.as_deref().unwrap_or(\"—\")}" }
+                                                    td { span { class: status_class(database.status.as_deref()), "{database.status.as_deref().unwrap_or(\"UNKNOWN\")}" } }
+                                                    td { button { class: "table-action",
+                                                        onclick: move |_| {
+                                                            selected_database.set(Some(selected.clone()));
+                                                            metrics.set(Vec::new());
+                                                            page.set(Page::Detail);
+                                                            push_path(&format!("/databases/{}/metrics?range=1h", selected.id));
+                                                        },
+                                                        "Details"
+                                                    } }
+                                                }
+                                            }
+                                            if databases().is_empty() {
+                                                tr { td { colspan: "8", "No monitored databases are configured." } }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if !page_error().is_empty() { p { class: "page-error", role: "alert", "{page_error}" } }
+                        }
+                    },
+                    Page::Detail => rsx! {
+                        div { class: "page-view",
+                            if let Some(database) = current_database.as_ref() {
+                                div { class: "page-heading",
+                                    div { h1 { "{database.name.as_deref().unwrap_or(\"Database\")}" }
+                                        p { "{database.host.as_deref().unwrap_or(\"—\")}:{database.port.unwrap_or_default()} · {database.db_type.as_deref().unwrap_or(\"UNKNOWN\")}" }
+                                    }
+                                    button { class: "secondary-button", onclick: move |_| {
+                                        page.set(Page::Databases);
+                                        push_path("/databases");
+                                    }, "← Databases" }
+                                }
+                                section { class: "detail-metrics",
+                                    detail_stat("Host CPU", metric_points.first().map(|point| format!("{:.1}%", point.host_cpu_pct)).unwrap_or_else(|| "—".into())),
+                                    detail_stat("Host memory", metric_points.first().map(|point| format!("{:.1}%", point.host_memory_pct)).unwrap_or_else(|| "—".into())),
+                                    detail_stat("Active sessions", metric_points.first().map(|point| point.active_sessions.to_string()).unwrap_or_else(|| "—".into())),
+                                    detail_stat("Transactions/s", metric_points.first().map(|point| format!("{:.2}", point.transactions_per_sec)).unwrap_or_else(|| "—".into())),
+                                }
+                                section { class: "detail-charts",
+                                    article { class: "detail-chart-card",
+                                        div { class: "chart-card-heading", div { strong { "CPU & memory" } small { "FerroDB host utilization · live sample" } }
+                                            span { class: "live-label", "Live" }
+                                        }
+                                        div { class: "detail-chart-content",
+                                            svg { view_box: "0 0 500 160", role: "img", "aria-label": "Live host CPU and memory chart",
+                                                polyline { points: "{cpu_line}", fill: "none", stroke: "#1b6b50", stroke_width: "3" }
+                                                polyline { points: "{memory_line}", fill: "none", stroke: "#6486b7", stroke_width: "3" }
+                                            }
+                                            div { class: "chart-legend", span { "CPU" } span { "Memory" } }
+                                        }
+                                    }
+                                    article { class: "detail-chart-card",
+                                        div { class: "chart-card-heading", div { strong { "Transactions & queries" } small { "Application PostgreSQL throughput" } }
+                                            span { class: "live-label", "Live" }
+                                        }
+                                        div { class: "detail-chart-content",
+                                            svg { view_box: "0 0 500 160", role: "img", "aria-label": "Live PostgreSQL throughput chart",
+                                                polyline { points: "{transaction_line}", fill: "none", stroke: "#b47e3f", stroke_width: "3" }
+                                            }
+                                            div { class: "chart-legend", span { "Transactions/s" } span { "Rows/s available via API" } }
+                                        }
+                                    }
+                                }
+                                if !page_error().is_empty() { p { class: "page-error", role: "alert", "{page_error}" } }
+                                p { class: "metric-source-note", "Live resource use is measured on the FerroDB host; throughput is measured from the app PostgreSQL database, not this target database." }
+                            } else {
+                                p { class: "page-error", "Choose a database from the inventory first." }
+                            }
+                        }
+                    },
+                    Page::Users => rsx! {
+                        div { class: "page-view",
+                            div { class: "page-heading", div { h1 { "User management" } p { "Account roles and access" } } }
+                            if is_admin {
+                                section { class: "database-panel",
+                                    div { class: "table-wrap",
+                                        table {
+                                            thead { tr { th { "Name" } th { "Username" } th { "Email" } th { "Role" } th { "Status" } th { "Last login" } } }
+                                            tbody { for item in users().iter() {
+                                                tr {
+                                                    td { "{item.name.as_deref().unwrap_or(\"—\")}" }
+                                                    td { "{item.username}" }
+                                                    td { "{item.email.as_deref().unwrap_or(\"—\")}" }
+                                                    td { span { class: "role-badge admin", "{item.role}" } }
+                                                    td { "{item.status}" }
+                                                    td { "{item.last_login.as_deref().unwrap_or(\"Never\")}" }
+                                                }
+                                            } }
+                                        }
+                                    }
+                                }
+                            } else { p { role: "alert", "Administrator access is required." } }
+                        }
+                    },
+                    Page::Alerts => rsx! {
+                        div { class: "page-view",
+                            div { class: "page-heading", div { h1 { "Alerts" } p { "Alert events and rules" } } }
+                            section { class: "database-panel", div { class: "panel-toolbar", strong { "Alert event collection is being migrated" } }
+                                p { class: "empty-state", "Alert rules and events remain stored in PostgreSQL. The Rust API migration for managing them is the next step." }
+                            }
+                        }
+                    },
+                    Page::Topology => rsx! {
+                        div { class: "page-view",
+                            div { class: "page-heading", div { h1 { "Topology" } p { "Production service graph" } } }
+                            section { class: "database-panel",
+                                div { class: "panel-toolbar", strong { "Topology persistence is available in PostgreSQL" } }
+                                p { class: "empty-state", "Interactive node rendering and layout editing are being moved into Dioxus." }
+                            }
+                        }
+                    },
+                    Page::Settings => rsx! {
+                        div { class: "page-view",
+                            div { class: "page-heading", div { h1 { "Settings" } p { "Runtime and security configuration" } } }
+                            section { class: "settings-grid",
+                                article { class: "settings-card", h2 { "Application security" }
+                                    p { "Access tokens expire after 30 minutes. Passwords are stored with Argon2id hashes." }
+                                }
+                                article { class: "settings-card", h2 { "Storage" }
+                                    p { "PostgreSQL is the source of truth. Redis is an optional cache." }
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+fn nav_button(
+    label: &'static str,
+    target: Page,
+    active: Page,
+    on_click: impl FnMut() + 'static,
+) -> Element {
+    rsx! {
+        button {
+            class: if target == active { "nav-item active" } else { "nav-item" },
+            onclick: move |_| on_click(),
+            span { "{label}" }
+        }
+    }
+}
+
+fn metric_card(label: &'static str, value: &str, detail: &'static str) -> Element {
+    rsx! {
+        article { class: "metric-card",
+            div { class: "metric-head", span { class: "metric-icon green", "●" }, span { class: "trend up", "{detail}" } }
+            div { class: "metric-value", "{value}" }
+            div { class: "metric-label", "{label}" }
+        }
+    }
+}
+
+fn detail_stat(label: &'static str, value: String) -> Element {
+    rsx! {
+        article { span { "{label}" } strong { "{value}" } small { "Live app metric" } }
+    }
+}
+
+fn status_class(status: Option<&str>) -> &'static str {
+    match status.unwrap_or_default().to_ascii_uppercase().as_str() {
+        "UP" | "ONLINE" => "status up",
+        "DEGRADED" => "status degraded",
+        "DOWN" | "OFFLINE" => "status down",
+        _ => "status",
+    }
+}
+
+fn engine_icon(engine: Option<&str>) -> &'static str {
+    match engine.unwrap_or_default().to_ascii_uppercase().as_str() {
+        "POSTGRES" | "POSTGRESQL" => "PG",
+        "REDIS" => "RE",
+        "ORACLE" => "OR",
+        "MONGODB" => "MO",
+        "SQLSERVER" => "MS",
+        "MYSQL" | "MARIADB" => "MY",
+        _ => "DB",
+    }
+}
+
+fn initials(user: &UserProfile) -> String {
+    user.name
+        .as_deref()
+        .unwrap_or(&user.username)
+        .split_whitespace()
+        .filter_map(|part| part.chars().next())
+        .take(2)
+        .collect::<String>()
+        .to_uppercase()
+}
+
+fn max_metric(points: &[MetricPoint], get_value: impl Fn(&MetricPoint) -> f64) -> f64 {
+    points.iter().map(get_value).fold(1.0, f64::max)
+}
+
+fn chart_points(values: impl Iterator<Item = f64>, maximum: f64) -> String {
+    let values: Vec<_> = values.collect();
+    if values.is_empty() {
+        return "0,150 500,150".into();
+    }
+    let denominator = values.len().saturating_sub(1).max(1) as f64;
+    let mut output = String::new();
+    for (index, value) in values.iter().rev().enumerate() {
+        let x = index as f64 / denominator * 500.0;
+        let y = 150.0 - value.max(0.0).min(maximum) / maximum.max(1.0) * 140.0;
+        let _ = write!(output, "{x:.1},{y:.1} ");
+    }
+    output
+}
+
+fn main() {
+    dioxus::launch(App);
+}

@@ -1,0 +1,9 @@
+[application]
+name = "ferrodb-pulse"
+default_platform = "web"
+asset_dir = "assets"
+out_dir = "dist"
+
+[web.app]
+title = "FerroDB Pulse"
+base_path = "/"
