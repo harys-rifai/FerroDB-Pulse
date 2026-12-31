@@ -1,6 +1,12 @@
 const assert = require("node:assert/strict");
 const { after, before, test } = require("node:test");
-const { createServer, isApplicationState, isTopologyLayoutUpdate } = require("../server");
+const {
+  applicationCollections,
+  auditLogDescriptor,
+  createServer,
+  isApplicationState,
+  isTopologyLayoutUpdate
+} = require("../server");
 
 const testState = {
   databases: [{ id:7, name:"inventory-db", type:"MYSQL" }],
@@ -51,20 +57,37 @@ const topologyView = {
   edges:[]
 };
 
+function mockDatabaseRow(record, fields, sortOrder) {
+  const row = { sort_order:sortOrder, present_fields:Object.keys(record), extra_json:{} };
+  for (const [key, column] of fields) row[column] = record[key] ?? null;
+  return row;
+}
+
+function mockRecordFromInsert(values, fields) {
+  const presentFields = new Set(values[1]);
+  const record = JSON.parse(values[2]);
+  fields.forEach(([key, , kind], index) => {
+    if (!presentFields.has(key)) return;
+    const value = values[index + 3];
+    record[key] = kind === "json" && value !== null ? JSON.parse(value) : value;
+  });
+  return record;
+}
+
 before(async () => {
   const runQuery = async (query, values = []) => {
-    if (query.includes("FROM public.app_data_state")) {
+    if (query.includes("FROM master.app_data_state")) {
       return { rows:applicationDataInitialized ? [{ id:1 }] : [] };
     }
-    const collectionTable = query.match(/FROM public\.(app_databases|app_users|app_alerts|app_alert_rules|app_maintenance_windows)/)?.[1];
-    if (collectionTable) {
-      const collection = Object.keys(applicationData).find(key => `app_${key.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`)}` === collectionTable);
-      return { rows:applicationData[collection].map(record_json => ({ record_json })) };
+    const collectionRead = Object.entries(applicationCollections).find(([, descriptor]) => query.includes(`FROM ${descriptor.table}`));
+    if (collectionRead) {
+      const [collection, descriptor] = collectionRead;
+      return { rows:applicationData[collection].map((record, index) => mockDatabaseRow(record, descriptor.fields, index)) };
     }
-    if (query.includes("FROM public.app_audit_logs")) {
-      return { rows:applicationData.auditLogs.map(record_json => ({ record_json })) };
+    if (query.includes(`FROM ${auditLogDescriptor.table}`)) {
+      return { rows:applicationData.auditLogs.map((record, index) => mockDatabaseRow(record, auditLogDescriptor.fields, index)) };
     }
-    if (query.includes("FROM public.app_settings")) {
+    if (query.includes("FROM master.app_settings")) {
       return { rows:Object.entries(applicationData.settings).map(([setting_key, setting_json]) => ({ setting_key, setting_json })) };
     }
     if (query.includes("SELECT state")) {
@@ -147,28 +170,35 @@ before(async () => {
               query.includes("INSERT INTO resource.topology_layout_history")) {
             return { rows:[], rowCount:1 };
           }
-          if (query.includes("INSERT INTO public.app_data_state")) {
+          if (query.includes("INSERT INTO master.app_data_state")) {
             applicationDataInitialized = true;
             return { rows:[], rowCount:1 };
           }
-          const deleteTable = query.match(/DELETE FROM public\.(app_databases|app_users|app_alerts|app_alert_rules|app_maintenance_windows|app_audit_logs|app_settings)/)?.[1];
-          if (deleteTable) {
-            if (deleteTable === "app_audit_logs") applicationData.auditLogs = [];
-            else if (deleteTable === "app_settings") applicationData.settings = {};
-            else {
-              const collection = Object.keys(applicationData).find(key => `app_${key.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`)}` === deleteTable);
-              applicationData[collection] = [];
-            }
+          const collectionDelete = Object.entries(applicationCollections).find(([, descriptor]) => query.includes(`DELETE FROM ${descriptor.table}`));
+          if (collectionDelete) {
+            applicationData[collectionDelete[0]] = [];
             return { rows:[], rowCount:1 };
           }
-          const insertTable = query.match(/INSERT INTO public\.(app_databases|app_users|app_alerts|app_alert_rules|app_maintenance_windows|app_audit_logs|app_settings)/)?.[1];
-          if (insertTable) {
-            if (insertTable === "app_audit_logs") applicationData.auditLogs.push(JSON.parse(values[0]));
-            else if (insertTable === "app_settings") applicationData.settings[values[0]] = JSON.parse(values[1]);
-            else {
-              const collection = Object.keys(applicationData).find(key => `app_${key.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`)}` === insertTable);
-              applicationData[collection].push(JSON.parse(values[2]));
-            }
+          if (query.includes(`DELETE FROM ${auditLogDescriptor.table}`)) {
+            applicationData.auditLogs = [];
+            return { rows:[], rowCount:1 };
+          }
+          if (query.includes("DELETE FROM master.app_settings")) {
+            applicationData.settings = {};
+            return { rows:[], rowCount:1 };
+          }
+          const collectionInsert = Object.entries(applicationCollections).find(([, descriptor]) => query.includes(`INSERT INTO ${descriptor.table}`));
+          if (collectionInsert) {
+            const [collection, descriptor] = collectionInsert;
+            applicationData[collection].push(mockRecordFromInsert(values, descriptor.fields));
+            return { rows:[], rowCount:1 };
+          }
+          if (query.includes(`INSERT INTO ${auditLogDescriptor.table}`)) {
+            applicationData.auditLogs.push(mockRecordFromInsert(values, auditLogDescriptor.fields));
+            return { rows:[], rowCount:1 };
+          }
+          if (query.includes("INSERT INTO master.app_settings")) {
+            applicationData.settings[values[0]] = JSON.parse(values[1]);
             return { rows:[], rowCount:1 };
           }
           if (query.includes("SELECT id FROM master.topology_views")) return { rows:[{ id:topologyView.id }] };

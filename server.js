@@ -102,7 +102,7 @@ const applicationCollections = {
       ["id","id","number"], ["ruleId","rule_id"], ["severity","severity"],
       ["database","database_name"], ["databaseId","database_id","number"],
       ["title","title"], ["message","message"], ["time","occurred_at"],
-      ["metric","metric"], ["value","value"], ["state","state"],
+      ["metric","metric"], ["value","value","json"], ["state","state"],
       ["silenceUntil","silence_until"], ["ackBy","ack_by"], ["ackAt","ack_at"]
     ]
   },
@@ -121,14 +121,14 @@ const applicationCollections = {
       ["id","id","number"], ["databaseId","database_id","number"], ["reason","reason"],
       ["startsAt","starts_at"], ["endsAt","ends_at"]
     ]
-  },
-  auditLogs:{
-    table:"master.audit_logs",
-    fields:[
-      ["at","created_at_text"], ["actor","actor"], ["action","action"],
-      ["target","target"], ["detail","detail"], ["level","level"]
-    ]
   }
+};
+const auditLogDescriptor = {
+  table:"master.audit_logs",
+  fields:[
+    ["at","created_at_text"], ["actor","actor"], ["action","action"],
+    ["target","target"], ["detail","detail"], ["level","level"]
+  ]
 };
 
 function recordExtraFields(record, fields) {
@@ -158,11 +158,15 @@ async function insertApplicationRecord(client, descriptor, record, sortOrder) {
     values.push(kind === "json" && value !== null ? JSON.stringify(value) : value);
     placeholders.push(kind === "json" ? `$${index}::jsonb` : `$${index}`);
   }
-  await client.query(
-    `INSERT INTO ${descriptor.table} (${columns.join(", ")})
-     VALUES (${placeholders.join(", ")})`,
-    values
-  );
+  try {
+    await client.query(
+      `INSERT INTO ${descriptor.table} (${columns.join(", ")})
+       VALUES (${placeholders.join(", ")})`,
+      values
+    );
+  } catch (error) {
+    throw new Error(`Could not save a record to ${descriptor.table}: ${error.message}`);
+  }
 }
 
 async function readApplicationState(pool) {
@@ -176,8 +180,8 @@ async function readApplicationState(pool) {
   ));
   const auditResult = await pool.query(
     `SELECT sort_order, present_fields, extra_json,
-            ${applicationCollections.auditLogs.fields.map(([, column]) => column).join(", ")}
-     FROM ${applicationCollections.auditLogs.table}
+            ${auditLogDescriptor.fields.map(([, column]) => column).join(", ")}
+     FROM ${auditLogDescriptor.table}
      ORDER BY sort_order, id`
   );
   const settingsResult = await pool.query(
@@ -194,7 +198,7 @@ async function readApplicationState(pool) {
   collectionEntries.forEach(([key], index) => {
     state[key] = collectionResults[index].rows.map(row => recordFromRow(row, applicationCollections[key].fields));
   });
-  state.auditLogs = auditResult.rows.map(row => recordFromRow(row, applicationCollections.auditLogs.fields));
+  state.auditLogs = auditResult.rows.map(row => recordFromRow(row, auditLogDescriptor.fields));
   state.settings = Object.fromEntries(settingsResult.rows.map(row => [row.setting_key, row.setting_json]));
   return state;
 }
@@ -203,7 +207,7 @@ async function replaceApplicationState(client, state) {
   for (const descriptor of Object.values(applicationCollections)) {
     await client.query(`DELETE FROM ${descriptor.table}`);
   }
-  await client.query(`DELETE FROM ${applicationCollections.auditLogs.table}`);
+  await client.query(`DELETE FROM ${auditLogDescriptor.table}`);
   await client.query("DELETE FROM master.app_settings");
 
   for (const [collection, descriptor] of Object.entries(applicationCollections)) {
@@ -212,7 +216,7 @@ async function replaceApplicationState(client, state) {
     }
   }
   for (const [sortOrder, record] of state.auditLogs.entries()) {
-    await insertApplicationRecord(client, applicationCollections.auditLogs, record, sortOrder);
+    await insertApplicationRecord(client, auditLogDescriptor, record, sortOrder);
   }
   for (const [key, value] of Object.entries(state.settings)) {
     await client.query(
@@ -860,11 +864,9 @@ async function readPreviousApplicationState(client) {
       );
       state[collection] = result.rows.map(row => row.record_json);
     }
-    const [auditResult, settingsResult, stateMarker] = await Promise.all([
-      client.query("SELECT record_json FROM public.app_audit_logs ORDER BY id"),
-      client.query("SELECT setting_key, setting_json FROM public.app_settings ORDER BY setting_key"),
-      client.query("SELECT id FROM public.app_data_state WHERE id = 1")
-    ]);
+    const auditResult = await client.query("SELECT record_json FROM public.app_audit_logs ORDER BY id");
+    const settingsResult = await client.query("SELECT setting_key, setting_json FROM public.app_settings ORDER BY setting_key");
+    const stateMarker = await client.query("SELECT id FROM public.app_data_state WHERE id = 1");
     state.auditLogs = auditResult.rows.map(row => row.record_json);
     state.settings = Object.fromEntries(settingsResult.rows.map(row => [row.setting_key, row.setting_json]));
     if (stateMarker.rows.length > 0 || Object.values(state).some(value => value.length > 0)) return state;
@@ -1255,6 +1257,8 @@ if (require.main === module) {
 }
 
 module.exports = {
+  applicationCollections,
+  auditLogDescriptor,
   autoLayoutTopology,
   capturePostgresMetrics,
   createServer,
